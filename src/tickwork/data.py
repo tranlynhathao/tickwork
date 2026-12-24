@@ -60,7 +60,7 @@ def synthetic(seed: int = 1, days: int = 750, names: int = 100) -> Panel:
     rng = np.random.default_rng(seed)
     returns = np.zeros((days, names))
     for t in range(days):
-        returns[t] = 0.02 * rng.standard_normal(names) - 0.04 * returns[max(t - 5, 0) : t].sum(axis=0)
+        returns[t] = 0.02 * rng.standard_normal(names) - 0.012 * returns[max(t - 5, 0) : t].sum(axis=0)
     close = np.round(50 * np.exp(np.cumsum(returns, axis=0)), 2)
     before = np.vstack([close[:1], close[:-1]])
     open_ = np.round(before * (1 + 0.004 * rng.standard_normal((days, names))), 2)

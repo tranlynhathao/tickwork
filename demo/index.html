@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tickwork: a book, a queue, a formula</title>
+<link rel="stylesheet" href="style.css">
+<main>
+  <header>
+    <h1>tickwork</h1>
+    <p>Watch an order book form, orders wait in its queue and get filled. The day is generated, not exchange data,
+      and everything here was recorded beforehand by the <a href="https://github.com/tranlynhathao/tickwork">Rust engine</a>.</p>
+  </header>
+
+  <section aria-labelledby="day-h">
+    <h2 id="day-h">A day, replayed</h2>
+    <div class="controls">
+      <button id="play" type="button">Play</button>
+      <button id="next" type="button">Next fill</button>
+      <label>Speed <select id="speed"><option value="1">1×</option><option value="4" selected>4×</option><option value="16">16×</option></select></label>
+      <input id="seek" type="range" min="0" value="0" aria-label="Position in the day">
+    </div>
+    <dl class="stats">
+      <div><dt>Time</dt><dd id="time"></dd></div>
+      <div><dt>Position</dt><dd id="position"></dd></div>
+      <div><dt>Value at mid</dt><dd id="value"></dd></div>
+      <div><dt>Fills so far</dt><dd id="count"></dd></div>
+    </dl>
+    <div class="board">
+      <div>
+        <p class="legend"><i class="ask"></i>asks <i class="bid"></i>bids <i class="mine"></i>our order, drawn at its place in the queue</p>
+        <ol id="ladder"></ol>
+      </div>
+      <div>
+        <h3>Latest fills</h3>
+        <ul id="fills"></ul>
+      </div>
+    </div>
+    <p class="note">The strategy quotes both sides at the best price and holds at most 600 shares. It is an example of the
+      machinery, not a way to make money: it has no view on price and its orders do not move the replayed market.</p>
+  </section>
+
+  <section aria-labelledby="formula-h">
+    <h2 id="formula-h">A formula</h2>
+    <p id="panel-note"></p>
+    <input id="formula" list="known" spellcheck="false" autocomplete="off" aria-label="Formula">
+    <datalist id="known"></datalist>
+    <div id="chips"></div>
+    <p id="unknown" hidden>This page holds results only for the formulas listed. For your own, run
+      <code>tickwork eval bars.parquet "…"</code>.</p>
+    <div id="result">
+      <dl class="stats" id="scores"></dl>
+      <div class="charts">
+        <figure><figcaption>Sum of daily returns, long top and short bottom, no costs</figcaption><canvas id="curve"></canvas></figure>
+        <figure><figcaption>Information coefficient by holding days</figcaption><canvas id="decay"></canvas></figure>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="app.js"></script>
+</html>
