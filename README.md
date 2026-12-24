@@ -24,21 +24,31 @@ Exchange data to order book to backtest, and formulaic alphas over a panel of in
 | Queue under every interleaving, with [loom](https://github.com/tokio-rs/loom) | passes; weakening one `Release` to `Relaxed` is caught | `RUSTFLAGS="--cfg loom" cargo test --release --test spsc_loom` |
 | Damaged input | no panic, both books still equal | `cargo test --release`, `cargo +nightly fuzz run feed` |
 | No look into the future | cutting the data off changes nothing before the cut, in backtests and formulas | `cargo test --release`, `uv run pytest` |
-| [101 Formulaic Alphas](https://arxiv.org/abs/1601.00991) against pandas | the 82 that need only price and volume: 81 agree, `alpha096` has no value on the test bars ([per formula](measurements/runner/paper101.csv)) | `uv run tickwork paper check` |
+| [101 Formulaic Alphas](https://arxiv.org/abs/1601.00991) against pandas | the 82 that need only price and volume: 81 agree to within 7.2e-12 relative, `alpha096` has no value on the test bars ([per formula](measurements/runner/paper101.csv)) | `uv run tickwork paper check` |
 
 ## Speed
 
-A generated day of 3,000,502 messages and 500 instruments, on a GitHub runner (AMD EPYC 9V74, 4 vCPUs, Linux, threads pinned); [raw output and histogram](measurements/runner).
+On a GitHub runner (4 vCPUs, Linux). Shared runners vary: two runs of the same code parsed and kept the books at 8.3 and 10.8 million messages a second. These are the later figures; the raw output is in [`measurements/runner`](measurements/runner). The benchmark has not been measured on a quiet Mac yet.
+
+**Feed and book**, a generated day of 3,000,502 messages and 500 instruments, AMD EPYC 9V74, threads pinned:
 
 | | |
 |---|---|
-| Parse | 85.9 million messages/s |
-| Parse and keep the books | 8.3 million messages/s |
-| One message, p50 / p99 / p99.9 / max | 211 ns / 647 ns / 1.8 µs / 49 µs |
-| Through the queue at 500,000 messages/s, p50 / p99 | 495 ns / 5.9 µs |
-| Through the queue at 2,000,000 messages/s, p50 / p99 | 419 ns / 6.2 ms |
+| Parse | 86 million messages/s |
+| Parse and keep the books | 10.8 million messages/s |
+| One message, p50 / p99 / p99.9 / max | 120 ns / 403 ns / 1.6 µs / 105 µs |
+| Through the queue at 500,000 messages/s, p50 / p99 / p99.9 | 327 ns / 5.5 µs / 1.2 ms |
+| Through the queue at 2,000,000 messages/s, p50 / p99 / p99.9 | 235 ns / 4.7 ms / 7.6 ms |
 
-Latency through the queue counts from the moment a message was due, so stalls are not hidden. A shared runner stalls; the tail at 2 million messages a second shows it. macOS on Apple silicon does not let a thread be tied to a core, so there the benchmark only asks for a performance core.
+Latency through the queue counts from the moment a message was due, so a stall shows in every message it delays; on a shared runner the tail is mostly stalls. macOS on Apple silicon does not let a thread be tied to a core, so there the benchmark only asks for a performance core.
+
+**Formulas**, eight of them over 1250 days of 3000 instruments, AMD EPYC 7763, best of 3. They use only operations that pandas and polars have built in, and all three gave the same results to 1e-6 on every cell ([script](measurements/alpha_speed.py), [output](measurements/runner/speed.txt)):
+
+| | 1 thread | 4 threads |
+|---|---|---|
+| tickwork | 1.82 s | 0.82 s |
+| polars 2.2.0 | 3.37 s | 1.73 s |
+| pandas 3.1.2 | 4.19 s | (uses one) |
 
 ## Run it
 

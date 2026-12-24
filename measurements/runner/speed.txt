@@ -1,0 +1,14 @@
+8 formulas, 1250 days x 3000 instruments, best of 3
+tickwork and polars threads: 1; pandas uses one; x86_64 Linux
+pandas 3.1.2, polars 2.2.0, numpy 2.5.5
+tickwork: 1.819 s
+pandas: 4.193 s; agrees with tickwork on at least 100.0000% of cells per formula
+polars: 3.374 s; agrees with tickwork on at least 100.0000% of cells per formula
+8 formulas, 1250 days x 3000 instruments, best of 3
+tickwork and polars threads: 4; pandas uses one; x86_64 Linux
+pandas 3.1.2, polars 2.2.0, numpy 2.5.5
+tickwork: 0.821 s
+pandas: 4.182 s; agrees with tickwork on at least 100.0000% of cells per formula
+polars: 1.731 s; agrees with tickwork on at least 100.0000% of cells per formula
+CPU(s):                                  4
+Model name:                              AMD EPYC 7763 64-Core Processor
