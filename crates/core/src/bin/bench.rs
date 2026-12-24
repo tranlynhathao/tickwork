@@ -1,0 +1,181 @@
+//! Speed of the feed and the book.
+//!
+//! `bench [--file FILE] [--out DIR] [--rates 500000,2000000]`
+//!
+//! Without a file it uses a generated day, the same on every machine. Latency through the queue is
+//! counted from the moment a message was due to arrive, so that a stall shows in every message it
+//! delays and not only in the one that caused it.
+
+use std::fmt::Write as _;
+use std::time::Instant;
+use tickwork_core::book::Book;
+use tickwork_core::hist::Histogram;
+use tickwork_core::itch::{self, Frames};
+use tickwork_core::{spsc, synth};
+
+/// macOS does not let a thread be tied to a core on Apple silicon; the highest quality-of-service
+/// class only asks for a performance core. Linux ties the thread to the core.
+fn pin(core: usize) -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = core;
+        // SAFETY: changes only the calling thread.
+        unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0) };
+        "not pinned: macOS, user-interactive QoS only"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: an all-zero set is empty, and the call changes only the calling thread.
+        let ok = unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_SET(core, &mut set);
+            libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &set) == 0
+        };
+        if ok { "threads pinned with sched_setaffinity" } else { "pinning refused" }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = core;
+        "not pinned"
+    }
+}
+
+fn best_and_median(mut run: impl FnMut() -> u64) -> (f64, f64) {
+    let mut secs: Vec<f64> = (0..7)
+        .map(|_| {
+            let start = Instant::now();
+            std::hint::black_box(run());
+            start.elapsed().as_secs_f64()
+        })
+        .collect();
+    secs.sort_by(f64::total_cmp);
+    (secs[0], secs[3])
+}
+
+fn row(name: &str, h: &Histogram) -> String {
+    let q = |q| h.quantile(q);
+    format!("{name},{},{},{},{},{}", h.total, q(0.5), q(0.99), q(0.999), h.max)
+}
+
+/// Replays at `rate` messages a second: one thread splits frames, the other keeps the book.
+fn through_queue(data: &[u8], rate: u64) -> Histogram {
+    let (mut tx, mut rx) = spsc::channel::<(&[u8], u64)>(1 << 14);
+    let start = Instant::now();
+    let now = move || start.elapsed().as_nanos() as u64;
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            pin(0);
+            for (i, frame) in Frames::new(data).filter_map(Result::ok).enumerate() {
+                let due = 1_000_000 + i as u64 * 1_000_000_000 / rate;
+                while now() < due {
+                    std::hint::spin_loop();
+                }
+                let mut item = (frame, due);
+                while let Err(back) = tx.push(item) {
+                    item = back;
+                    std::hint::spin_loop();
+                }
+            }
+        });
+        pin(1);
+        let mut book = Book::with_capacity(1 << 20);
+        let mut h = Histogram::default();
+        loop {
+            let closed = rx.is_closed();
+            match rx.pop() {
+                Some((frame, due)) => {
+                    if let Ok(msg) = itch::parse(frame) {
+                        std::hint::black_box(book.apply(&msg));
+                    }
+                    h.record(now().saturating_sub(due));
+                }
+                None if closed => break h,
+                None => std::hint::spin_loop(),
+            }
+        }
+    })
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
+    let (data, source) = match value("--file") {
+        Some(path) => (std::fs::read(path)?, path.rsplit('/').next().unwrap_or(path).to_string()),
+        None => {
+            let day = synth::Day { seed: 1, instruments: 500, messages: 3_000_000, ..Default::default() };
+            (synth::generate(day), "generated: seed 1, 500 instruments".to_string())
+        }
+    };
+    let rates: Vec<u64> = value("--rates")
+        .map_or("500000,2000000", String::as_str)
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<_, _>>()?;
+    let pinning = pin(1);
+    let count = Frames::new(&data).filter(Result::is_ok).count() as u64;
+
+    let parse = best_and_median(|| itch::messages(&data).filter_map(Result::ok).count() as u64);
+    let update = best_and_median(|| {
+        let mut book = Book::with_capacity(1 << 20);
+        itch::messages(&data).filter_map(Result::ok).for_each(|m| {
+            std::hint::black_box(book.apply(&m));
+        });
+        book.len() as u64
+    });
+
+    // The smallest step the clock can show, which bounds what one message can be said to take.
+    let step = (0..100_000)
+        .map(|_| {
+            let t = Instant::now();
+            loop {
+                let ns = t.elapsed().as_nanos() as u64;
+                if ns > 0 {
+                    break ns;
+                }
+            }
+        })
+        .min()
+        .unwrap_or(0);
+
+    let mut book = Book::with_capacity(1 << 20);
+    let mut one = Histogram::default();
+    for frame in Frames::new(&data).filter_map(Result::ok) {
+        let t = Instant::now();
+        if let Ok(msg) = itch::parse(frame) {
+            std::hint::black_box(book.apply(&msg));
+        }
+        one.record(t.elapsed().as_nanos() as u64);
+    }
+
+    let mut queued = Vec::new();
+    for &rate in &rates {
+        queued.push((format!("queue at {rate} messages/s"), through_queue(&data, rate)));
+    }
+
+    let mut report = String::new();
+    writeln!(report, "input: {source}; {count} messages, {} bytes", data.len())?;
+    writeln!(report, "threads: {pinning}")?;
+    writeln!(report, "clock step: {step} ns")?;
+    for (name, (best, median)) in [("parse", parse), ("parse and book", update)] {
+        let per_s = |s: f64| count as f64 / s / 1e6;
+        writeln!(report, "{name}: {:.1} M messages/s best of 7, {:.1} median", per_s(best), per_s(median))?;
+    }
+    writeln!(report, "\nwhat,messages,p50_ns,p99_ns,p999_ns,max_ns")?;
+    writeln!(report, "{}", row("one message, one thread", &one))?;
+    let mut csv = String::from("what,up_to_ns,messages\n");
+    for (name, h) in std::iter::once(("one message, one thread".to_string(), one)).chain(queued) {
+        if name.starts_with("queue") {
+            writeln!(report, "{}", row(&name, &h))?;
+        }
+        for (ns, n) in h.buckets() {
+            writeln!(csv, "{name},{ns},{n}")?;
+        }
+    }
+    print!("{report}");
+    if let Some(dir) = value("--out") {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(format!("{dir}/summary.txt"), report)?;
+        std::fs::write(format!("{dir}/histogram.csv"), csv)?;
+    }
+    Ok(())
+}
