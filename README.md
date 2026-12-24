@@ -1,14 +1,44 @@
 # tickwork
 
-Exchange data to order book to backtest, in Rust, for research on trading signals. It reads NASDAQ TotalView-ITCH 5.0, rebuilds the book of every instrument, replays a day against a strategy, and computes formulaic alphas over a panel of instruments. It never trades and makes no claim about profit.
+Exchange data to order book to backtest, and formulaic alphas over a panel of instruments, in Rust with Python bindings. It is a tool for research on trading signals: it never trades and makes no claim about profit.
 
-## What works today
+![The demo: an order book with the strategy's own orders drawn at their place in the queue, and its latest fills.](docs/demo.png)
 
-- **Feed and book.** An ITCH 5.0 parser that borrows from its input, and a book with first-in, first-out queues. A second, plainly written book checks it: on 7,145,408 messages of a real NASDAQ day the touched prices and order counts were equal after every message, and the whole books 8 times over ([log](measurements/real-sample/verify.txt)).
-- **A lock-free queue** between the reading and the book thread, model-checked with [loom](https://github.com/tokio-rs/loom), and a benchmark of throughput and latency.
-- **Backtest.** Event-driven and repeatable from a seed: feed and order delays, exact queue position (the full feed numbers every order ahead), partial fills, fees, integer accounts. Tests cut the day off to show that nothing looks ahead.
-- **Formulas.** A small typed language (`rank`, `delta`, `correlation`, `decay_linear`, `ts_rank`, …) compiled into one graph that computes each shared part once, then run over columns in parallel. Every operation is compared with a second, plain implementation in pandas.
-- **Python and command line.** Parquet, Arrow or CSV in; information coefficient, turnover, decay and the [deflated Sharpe ratio](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2460551) out, with a ledger that counts every formula you have tried.
+## What it does
+
+- **Reads NASDAQ TotalView-ITCH 5.0** without copying, and keeps the order book of every instrument with its first-in, first-out queues. A second, plainly written book checks it.
+- **Backtests** one instrument against a strategy, repeatable from a seed: feed and order delays, the exact place in the queue (the full feed numbers every order ahead), partial fills, fees, integer accounts.
+- **Computes formulas** such as `-correlation(rank(close), rank(volume), 10)` in a small typed language. All formulas share one graph, so a common part is computed once, and columns run in parallel.
+- **Scores signals** from Parquet, Arrow or CSV: information coefficient, turnover, decay and the [deflated Sharpe ratio](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2460551), with a ledger that counts every formula you have tried.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/tickwork.dark.svg">
+  <img src="docs/diagrams/tickwork.light.svg" width="920" alt="An ITCH file or a generated day is parsed into order books, which a second plain book must equal; the backtest runs a strategy against them. Daily bars and formulas go through a column engine, which must agree with a pandas reference, into scores.">
+</picture>
+
+## What was checked
+
+| Check | Result | Repeat it |
+|---|---|---|
+| Book against the plain book, first 200 MiB of a real NASDAQ day | equal after each of 7,145,408 messages, at the touched prices; whole books 8 times ([log](measurements/real-sample/verify.txt)) | `cargo run --release --bin verify -- day.itch` |
+| Queue under every interleaving, with [loom](https://github.com/tokio-rs/loom) | passes; weakening one `Release` to `Relaxed` is caught | `RUSTFLAGS="--cfg loom" cargo test --release --test spsc_loom` |
+| Damaged input | no panic, both books still equal | `cargo test --release`, `cargo +nightly fuzz run feed` |
+| No look into the future | cutting the data off changes nothing before the cut, in backtests and formulas | `cargo test --release`, `uv run pytest` |
+| [101 Formulaic Alphas](https://arxiv.org/abs/1601.00991) against pandas | the 82 that need only price and volume: 81 agree, `alpha096` has no value on the test bars ([per formula](measurements/runner/paper101.csv)) | `uv run tickwork paper check` |
+
+## Speed
+
+A generated day of 3,000,502 messages and 500 instruments, on a GitHub runner (AMD EPYC 9V74, 4 vCPUs, Linux, threads pinned); [raw output and histogram](measurements/runner).
+
+| | |
+|---|---|
+| Parse | 85.9 million messages/s |
+| Parse and keep the books | 8.3 million messages/s |
+| One message, p50 / p99 / p99.9 / max | 211 ns / 647 ns / 1.8 µs / 49 µs |
+| Through the queue at 500,000 messages/s, p50 / p99 | 495 ns / 5.9 µs |
+| Through the queue at 2,000,000 messages/s, p50 / p99 | 419 ns / 6.2 ms |
+
+Latency through the queue counts from the moment a message was due, so stalls are not hidden. A shared runner stalls; the tail at 2 million messages a second shows it. macOS on Apple silicon does not let a thread be tied to a core, so there the benchmark only asks for a performance core.
 
 ## Run it
 
@@ -16,32 +46,29 @@ Needs [Rust](https://rustup.rs) and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv sync --extra paper
-uv run tickwork sample bars.parquet              # made-up bars with a weak planted effect
+uv run tickwork sample bars.parquet                       # made-up bars with a weak planted effect
 uv run tickwork eval bars.parquet "rank(-delta(close, 5))"
-uv run tickwork backtest                         # a generated day, or --itch FILE --symbol AAPL
-uv run tickwork paper check                      # 101 Formulaic Alphas against pandas
-uv run pytest
-
-cargo test --release
-RUSTFLAGS="--cfg loom" cargo test --release --test spsc_loom
-cargo run --release --bin bench                 # a generated day, the same everywhere
-cargo run --release --bin verify -- day.itch    # your own ITCH file, uncompressed
-cargo +nightly fuzz run feed                    # needs cargo-fuzz
+uv run tickwork backtest                                  # a generated day, or --itch FILE --symbol AAPL
+uv run tickwork paper check                               # downloads the paper, compares with pandas
+python3 -m http.server -d demo                            # the demo, on localhost:8000
+uv run pytest && cargo test --release
+cargo run --release --bin bench
 ```
 
 NASDAQ publishes [sample days](https://emi.nasdaq.com/ITCH/); none of their data is in this repository.
 
 ## Missing values and ties
 
-A missing value stays missing through every operation, comparisons included, and a result that is not finite becomes missing. A rolling operation needs its whole window. Ties in a rank share the average rank; `ts_argmax` counts from the oldest day, starting at 1, and takes the first of equal values.
+A missing value stays missing through every operation, comparisons included, and a result that is not finite becomes missing. A rolling operation needs its whole window, and a correlation over a constant window is missing. Ties in a rank share the average rank; `ts_argmax` counts from the oldest day, starting at 1, and takes the first of equal values. Under these rules `alpha096`, which nests correlations of three days, almost never has a value.
 
-[101 Formulaic Alphas](https://arxiv.org/abs/1601.00991) by Z. Kakushadze gives formulas whose copyright is WorldQuant's, so they are not in this repository: `tickwork paper` downloads the paper to your machine and reads them from it. 19 of them need industry classes or market value and are left out.
+The formulas of the paper are under WorldQuant's copyright, so they are not in this repository: `tickwork paper` reads them from your own download. 19 of the 101 need industry classes or market value and are left out.
 
-## What it cannot do yet
+## What it cannot do
 
-- A browser demo is being built.
-- Daily bars held in memory; no industry neutralisation, and the scores count no trading costs.
 - The backtest follows one instrument, and its orders do not move the market: the replayed day goes on as if they had never been there.
-- Only ITCH 5.0 from a file; no network feed (MoldUDP64), no other exchange.
+- Only ITCH 5.0 from a file: no network feed (MoldUDP64), no other exchange.
+- Daily bars held in memory, no industry neutralisation, and the scores count no trading costs.
+
+[hftbacktest](https://github.com/nkaz001/hftbacktest) goes much further in modelling latency and queues and can trade live; [Alphalens](https://github.com/stefan-jansen/alphalens-reloaded) has a far richer factor report. tickwork is smaller, and checks each fast part against a plain one.
 
 Apache-2.0.

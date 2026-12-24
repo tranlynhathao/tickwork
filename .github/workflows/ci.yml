@@ -82,3 +82,21 @@ jobs:
         with:
           name: paper101
           path: paper101.csv
+
+  speed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: Swatinem/rust-cache@v2
+      - run: uv sync
+      - name: One thread and four
+        run: |
+          for n in 1 4; do
+            RAYON_NUM_THREADS=$n POLARS_MAX_THREADS=$n uv run python measurements/alpha_speed.py | tee -a speed.txt
+          done
+          lscpu | grep -E "Model name|^CPU\(s\)" | tee -a speed.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: speed
+          path: speed.txt
