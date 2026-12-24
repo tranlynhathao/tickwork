@@ -1,0 +1,12 @@
+target/
+fuzz/corpus/
+fuzz/artifacts/
+dist/
+.venv/
+.claude/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.so
+/data/
+/build/
