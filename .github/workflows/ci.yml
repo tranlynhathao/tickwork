@@ -47,3 +47,34 @@ jobs:
         with:
           name: bench
           path: bench-result
+
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: Swatinem/rust-cache@v2
+      - run: uv sync --extra paper
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run pytest -q
+
+  # Downloads '101 Formulaic Alphas' from arXiv and compares each formula that needs only price and
+  # volume with pandas. The formulas are not kept.
+  paper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: Swatinem/rust-cache@v2
+      - run: uv sync --extra paper
+      - run: uv run tickwork paper check --out paper101.csv
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: paper101
+          path: paper101.csv

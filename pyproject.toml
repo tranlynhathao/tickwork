@@ -1,0 +1,35 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "tickwork"
+version = "0.1.0"
+description = "Order books from exchange data, queue-aware backtests and formulaic alphas, in Rust"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = ["numpy>=2.0", "pandas>=2.2", "pyarrow>=17"]
+
+[project.optional-dependencies]
+paper = ["pypdf>=5"]
+
+[project.scripts]
+tickwork = "tickwork.cli:main"
+
+[dependency-groups]
+dev = ["polars>=1.20", "pypdf>=5", "pytest>=8.4", "ruff>=0.14"]
+
+[tool.maturin]
+manifest-path = "crates/python/Cargo.toml"
+module-name = "tickwork._core"
+python-source = "src"
+
+[tool.ruff]
+line-length = 115
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
