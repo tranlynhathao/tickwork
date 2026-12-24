@@ -65,7 +65,7 @@ uv run pytest && cargo test --release
 cargo run --release --bin bench
 ```
 
-NASDAQ publishes [sample days](https://emi.nasdaq.com/ITCH/); none of their data is in this repository.
+NASDAQ publishes [sample days](https://emi.nasdaq.com/ITCH/). I found no terms that allow passing them on, so none of their data is in this repository.
 
 ## Missing values and ties
 
