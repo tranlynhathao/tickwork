@@ -141,11 +141,8 @@ fn backtest<'py>(
     }
     let report = &sim.report;
     let out = PyDict::new(py);
-    let fills: Vec<(u64, u64, i8, u32, u32, bool)> = report
-        .fills
-        .iter()
-        .map(|f| (f.time, f.order, sign(f.side), f.price, f.shares, f.passive))
-        .collect();
+    let fills: Vec<(u64, u64, i8, u32, u32, bool)> =
+        report.fills.iter().map(|f| (f.time, f.order, sign(f.side), f.price, f.shares, f.passive)).collect();
     out.set_item("fills", fills)?;
     out.set_item("orders", report.orders.len())?;
     out.set_item("cash", report.account.cash)?;

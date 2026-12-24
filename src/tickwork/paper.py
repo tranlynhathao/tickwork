@@ -49,22 +49,28 @@ def formulas() -> dict[str, str]:
 
 
 def check(out: str | None = None, days: int = 400, names: int = 8) -> int:
-    """Each formula in the engine and in pandas on the same made-up bars. 0 if all agree."""
+    """Each formula in the engine and in pandas on the same made-up bars. 0 if none differs.
+
+    A formula that has no value anywhere is reported as such: that both are empty shows nothing."""
     panel = data.synthetic(seed=7, days=days, names=names)
     chosen = formulas()
     slow = reference.Reference(panel)
     results = tickwork.evaluate(list(chosen.values()), panel)
-    rows, failed = ["alpha,agrees,largest_relative_difference,cells_with_a_value"], []
+    rows, outcome = ["alpha,result,largest_relative_difference,cells_with_a_value"], {}
     for (name, formula), got in zip(chosen.items(), results, strict=True):
         same, worst = reference.agreement(got, slow(formula))
         cells = int((got == got).sum())
-        rows.append(f"{name},{str(same).lower()},{worst:.3g},{cells}")
-        if not same:
-            failed.append(name)
+        outcome[name] = "differs" if not same else "agrees" if cells else "no values"
+        rows.append(f"{name},{outcome[name]},{worst:.3g},{cells}")
         print(rows[-1], flush=True)
     if out:
         Path(out).write_text("\n".join(rows) + "\n")
-    print(f"{len(chosen) - len(failed)} of {len(chosen)} agree on {days} days of {names} instruments")
-    if failed:
-        print("differ:", " ".join(failed))
-    return int(bool(failed))
+    named = {kind: [n for n, o in outcome.items() if o == kind] for kind in ("agrees", "no values", "differs")}
+    print(
+        f"of {len(chosen)} formulas on {days} days of {names} instruments: "
+        + ", ".join(f"{len(v)} {k}" for k, v in named.items())
+    )
+    for kind in ("no values", "differs"):
+        if named[kind]:
+            print(f"{kind}:", " ".join(named[kind]))
+    return int(bool(named["differs"]))

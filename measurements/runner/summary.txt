@@ -1,0 +1,12 @@
+input: generated: seed 1, 500 instruments; 3000502 messages, 95067617 bytes
+threads: threads pinned with sched_setaffinity
+clock step: 20 ns
+parse: 85.9 M messages/s best of 7, 84.3 median
+parse and book: 8.3 M messages/s best of 7, 7.1 median
+
+what,messages,p50_ns,p99_ns,p999_ns,max_ns
+one message, one thread,3000502,211,647,1759,48793
+queue at 500000 messages/s,3000502,495,5887,61439,1254017
+queue at 2000000 messages/s,3000502,419,6160383,9043967,9198040
+CPU(s):                                  4
+Model name:                              AMD EPYC 9V74 80-Core Processor
