@@ -1,0 +1,10 @@
+# Apple M1, 16 GB, macOS 26.7.5, 2026-12-24
+# Input: the first 200 MiB, uncompressed, of 01302019.NASDAQ_ITCH50 from https://emi.nasdaq.com/ITCH/
+# SHA-256 d0170b5460e5576c342ef0e0bd49f43e3dc00d57714a4d8171e2ddb3d218784a (NASDAQ's data, not part of this repository)
+# cargo run --release --bin verify -- 01302019.head200m.itch
+# The one unreadable frame is the message cut in half where the 200 MiB end.
+messages 7145408, unreadable frames 1
+orders at the end 56974, at the most 58128
+instruments with orders 7491
+Anomalies { unknown_order: 0, duplicate_order: 0, overfill: 0, empty_order: 0 }
+equal after every message; whole book compared 8 times
