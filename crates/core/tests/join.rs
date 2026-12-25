@@ -213,3 +213,20 @@ fn late_over_multicast_and_on_into_the_next_day() {
         assert!(got.requests > 0);
     }
 }
+
+/// Messages as large as a packet can claim do not grow without bound while the picture is awaited.
+#[test]
+fn what_is_kept_while_joining_is_bounded_in_bytes() {
+    let large = vec![0u8; 60_000];
+    let mut stream = Stream::joining();
+    for sequence in 1..=2_000u64 {
+        let mut packet = Header { session: SESSION, sequence, count: 1 }.to_bytes().to_vec();
+        packet.extend_from_slice(&(large.len() as u16).to_be_bytes());
+        packet.extend_from_slice(&large);
+        stream.on_packet(0, &packet, |_, _| panic!("nothing is handed out yet")).unwrap();
+    }
+    assert!(stream.stats.dropped > 0);
+    let mut kept = 0;
+    stream.start_at(0, 2_001 - (2_000 - stream.stats.dropped), |_, m| kept += m.len());
+    assert!(kept > 0 && kept <= 64 << 20, "{kept}");
+}

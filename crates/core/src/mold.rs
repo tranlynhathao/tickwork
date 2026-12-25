@@ -180,6 +180,11 @@ struct Asked {
 
 /// How many messages are kept while the picture of the book is on its way.
 const JOINING: usize = 1 << 20;
+/// How many bytes of messages are kept at most, whatever their sizes: a packet may claim a message
+/// of 64 KiB.
+const HELD_BYTES: usize = 64 << 20;
+/// Sessions left behind that are still recognised.
+const REMEMBERED: usize = 16;
 
 /// The receiving side of one session after another. Times are nanoseconds on any clock that does not
 /// go back.
@@ -196,6 +201,7 @@ pub struct Stream {
     /// One past the last message known to have been sent.
     highest: u64,
     held: BTreeMap<u64, Box<[u8]>>,
+    held_bytes: usize,
     /// How far ahead of `next` a message is kept.
     window: u64,
     /// Number the session ends before.
@@ -219,6 +225,7 @@ impl Stream {
             next: 1,
             highest: 1,
             held: BTreeMap::new(),
+            held_bytes: 0,
             window: 1 << 16,
             end: None,
             missing_since: None,
@@ -246,13 +253,20 @@ impl Stream {
         self.next = next;
         self.highest = self.highest.max(next);
         self.held = self.held.split_off(&next);
+        self.held_bytes = self.held.values().map(|m| m.len()).sum();
         self.drain(&mut deliver);
         self.missing_since = (self.next < self.highest).then_some(now);
         self.asked = None;
     }
 
+    fn keep(&mut self, number: u64, message: &[u8]) {
+        self.held_bytes += message.len();
+        self.held.insert(number, message.into());
+    }
+
     fn drain(&mut self, deliver: &mut impl FnMut(u64, &[u8])) {
         while let Some(message) = self.held.remove(&self.next) {
+            self.held_bytes -= message.len();
             deliver(self.next, &message);
             self.next += 1;
         }
@@ -285,11 +299,15 @@ impl Stream {
                 self.stats.other_session += 1;
                 return Ok(());
             }
+            if self.left.len() == REMEMBERED {
+                self.left.remove(0);
+            }
             self.left.push(current);
             self.session = Some(session);
             (self.next, self.highest) = (1, 1);
             self.end = None;
             self.held.clear();
+            self.held_bytes = 0;
             self.missing_since = None;
             self.asked = None;
         }
@@ -305,19 +323,20 @@ impl Stream {
                 if number < self.next || self.held.contains_key(&number) {
                     self.stats.duplicates += 1;
                 } else if self.joining {
-                    self.held.insert(number, message.into());
-                    if self.held.len() > JOINING {
+                    self.keep(number, message);
+                    while self.held.len() > JOINING || self.held_bytes > HELD_BYTES {
                         // The oldest goes; the picture is likely to hold it, or it is asked for.
-                        self.held.pop_first();
+                        let oldest = self.held.pop_first().expect("there is one");
+                        self.held_bytes -= oldest.1.len();
                         self.stats.dropped += 1;
                     }
                 } else if number == self.next {
                     deliver(number, message);
                     self.next += 1;
                     self.drain(&mut deliver);
-                } else if number - self.next < self.window {
+                } else if number - self.next < self.window && self.held_bytes + message.len() <= HELD_BYTES {
                     self.stats.held += 1;
-                    self.held.insert(number, message.into());
+                    self.keep(number, message);
                 } else {
                     self.stats.dropped += 1;
                 }
