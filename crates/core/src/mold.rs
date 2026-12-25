@@ -318,8 +318,11 @@ impl Stream {
         if count == END_OF_SESSION || count == HEARTBEAT {
             self.highest = self.highest.max(sequence);
         } else {
-            self.highest = self.highest.max(sequence + u64::from(count));
-            for (number, message) in (sequence..).zip(packet.messages()) {
+            let end = sequence + u64::from(count);
+            self.highest = self.highest.max(end);
+            // A range with an end: an open one would count one past the last message, and a packet
+            // may number its messages up to the largest number there is.
+            for (number, message) in (sequence..end).zip(packet.messages()) {
                 if number < self.next || self.held.contains_key(&number) {
                     self.stats.duplicates += 1;
                 } else if self.joining {
