@@ -1,0 +1,57 @@
+# One whole day of NASDAQ's public sample data through both books. The file is downloaded by the runner
+# and goes away with it: it is not cached, not uploaded, and only counts and times are printed.
+name: real day
+
+on:
+  push:
+    branches: [r2-day]
+  workflow_dispatch:
+    inputs:
+      file:
+        description: file name under https://emi.nasdaq.com/ITCH/Nasdaq ITCH/
+        default: 01302019.NASDAQ_ITCH50.gz
+
+permissions:
+  contents: read
+
+env:
+  FILE: ${{ inputs.file || '01302019.NASDAQ_ITCH50.gz' }}
+
+jobs:
+  day:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --bin verify
+      - name: Download the day
+        run: |
+          df -h / /mnt
+          sudo mkdir -p /mnt/day && sudo chown "$USER" /mnt/day
+          curl -sS --fail --retry 3 -o /mnt/day/day.gz "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/$FILE"
+          { echo "file $FILE from https://emi.nasdaq.com/ITCH/, $(stat -c %s /mnt/day/day.gz) bytes compressed"
+            echo "SHA-256 of the compressed file $(sha256sum /mnt/day/day.gz | cut -d' ' -f1)"
+            echo "SHA-256 of its first 200 MiB uncompressed $( (gunzip -c /mnt/day/day.gz 2>/dev/null || true) | head -c 209715200 | sha256sum | cut -d' ' -f1)"
+            echo "commit $GITHUB_SHA, run $GITHUB_RUN_ID"
+            lscpu | grep -E '^(Model name|CPU\(s\)):' | tr -s ' '
+            free -h | sed -n 1,2p; } | tee day.txt
+      - name: Two books, compared after every message
+        run: |
+          echo '$ gunzip -c day.gz | verify - --every 5000000' | tee -a day.txt
+          gunzip -c /mnt/day/day.gz | target/release/verify - --every 5000000 2>err.txt | tee -a day.txt \
+            || { sed -E 's/^(message [0-9]+|at the end):.*/\1: the books differ/' err.txt | tee -a day.txt; exit 1; }
+      - name: Speed and memory of one book, three times
+        run: |
+          for run in 1 2 3; do
+            echo '$ gunzip -c day.gz | verify - --speed' | tee -a day.txt
+            gunzip -c /mnt/day/day.gz | target/release/verify - --speed | tee -a day.txt
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: real-day
+          path: day.txt
