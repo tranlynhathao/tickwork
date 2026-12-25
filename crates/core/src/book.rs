@@ -6,7 +6,7 @@
 //! almost all the changes happen. Both slabs hand out the slot freed last, the one most likely
 //! still in cache. Order numbers lead to order slots through [`Index`].
 
-use crate::index::Index;
+use crate::index::{Index, prefetch};
 use crate::itch::{Body, Message, Price, Side};
 use std::cmp::Ordering::{Equal, Greater, Less};
 
@@ -189,6 +189,79 @@ impl Book {
             _ => {}
         }
         effect
+    }
+
+    /// The order a message is about, if it names one that should be in the book already.
+    fn named(msg: &Message<'_>) -> Option<u64> {
+        match msg.body {
+            Body::Executed { order, .. }
+            | Body::ExecutedWithPrice { order, .. }
+            | Body::Cancel { order, .. }
+            | Body::Delete { order } => Some(order),
+            Body::Replace { old, .. } => Some(old),
+            _ => None,
+        }
+    }
+
+    /// Applies every message and after each hands the book and the effect to `then`: the same as [`Book::apply`] one
+    /// by one, but sooner when the book is large. A message waits on memory three times in a row,
+    /// for the index, the order and its level; here each is asked for some messages ahead, so the
+    /// waits of different messages overlap.
+    pub fn apply_all<'a>(
+        &mut self,
+        messages: impl IntoIterator<Item = Message<'a>>,
+        mut then: impl FnMut(&Book, &Message<'a>, Effect),
+    ) {
+        /// Messages between one hint and the next, and between the last and the message itself.
+        const STEP: usize = 4;
+        let mut ring: [Option<Message<'a>>; 3 * STEP] = [None; 3 * STEP];
+        let mut messages = messages.into_iter().fuse();
+        let (mut at, mut waiting) = (0, 0);
+        loop {
+            let next = messages.next();
+            if let Some(msg) = &next {
+                waiting += 1;
+                // The index, for the order named and for the one about to be added.
+                if let Some(id) = Self::named(msg) {
+                    self.index.expect(id);
+                }
+                match msg.body {
+                    Body::Add { order, .. } => self.index.expect(order),
+                    Body::Replace { new, .. } => self.index.expect(new),
+                    _ => {}
+                }
+            }
+            // The order, now that the index line is here.
+            if let Some(msg) = &ring[(at + 2 * STEP) % ring.len()]
+                && let Some(slot) = Self::named(msg).and_then(|id| self.index.likely(id))
+                && let Some(order) = self.orders.get(slot as usize)
+            {
+                prefetch(order);
+            }
+            // Its level and its neighbours in the queue, now that the order is here.
+            if let Some(msg) = &ring[(at + STEP) % ring.len()]
+                && let Some(slot) = Self::named(msg).and_then(|id| self.index.likely(id))
+                && let Some(order) = self.orders.get(slot as usize)
+            {
+                if let Some(level) = self.levels.get(order.level as usize) {
+                    prefetch(level);
+                }
+                for neighbour in [order.prev, order.next] {
+                    if let Some(neighbour) = self.orders.get(neighbour as usize) {
+                        prefetch(neighbour);
+                    }
+                }
+            }
+            let due = std::mem::replace(&mut ring[at], next);
+            at = (at + 1) % ring.len();
+            if let Some(msg) = due {
+                waiting -= 1;
+                let effect = self.apply(&msg);
+                then(self, &msg, effect);
+            } else if waiting == 0 && next.is_none() {
+                break;
+            }
+        }
     }
 
     fn add(&mut self, id: u64, locate: u16, side: Side, price: Price, shares: u32) -> Option<Added> {

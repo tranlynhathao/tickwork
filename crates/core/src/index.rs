@@ -64,6 +64,18 @@ impl Index {
         }
     }
 
+    /// Asks for the line a search for `id` starts at, without waiting for it.
+    #[inline]
+    pub fn expect(&self, id: u64) {
+        prefetch(&self.entries[(hash(id) >> self.shift) as usize]);
+    }
+
+    /// The slot `id` most likely has: the first entry with its hash, not checked against the order.
+    #[inline]
+    pub fn likely(&self, id: u64) -> Option<u32> {
+        self.find(id, |_| true).map(|(_, slot)| slot)
+    }
+
     /// `id` must not be there yet.
     #[inline]
     pub fn insert(&mut self, id: u64, slot: u32) {
@@ -112,6 +124,24 @@ impl Index {
         }
         self.len = old.len;
     }
+}
+
+/// A hint that `what` will be read soon. It reads nothing and cannot fault.
+#[inline]
+pub(crate) fn prefetch<T>(what: &T) {
+    let at = std::ptr::from_ref(what).cast::<u8>();
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: a prefetch does not access memory, and SSE is part of x86-64.
+    unsafe {
+        std::arch::x86_64::_mm_prefetch(at.cast(), std::arch::x86_64::_MM_HINT_T0);
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: `prfm` does not access memory and changes no register or flag.
+    unsafe {
+        std::arch::asm!("prfm pldl1keep, [{at}]", at = in(reg) at, options(nostack, readonly, preserves_flags));
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let _ = at;
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
-# Where the time goes when a real day is read into the books, on a runner that counts in hardware
-# (the x86 ones do not). The day goes away with the runner; only counts, times and lines of this
-# repository's source are printed.
+# What reading a real day into the books costs, before and after the change of layout, the two read
+# in turn on the same machine. The ARM runner counts in hardware, the x86 one does not. The day goes
+# away with the runner; only counts and times are printed.
 name: profile
 
 on:
@@ -13,13 +13,15 @@ permissions:
 
 env:
   FILE: 01302019.NASDAQ_ITCH50.gz
-  CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
-  # Fixed addresses, so that a sampled address names a line.
-  RUSTFLAGS: -C relocation-model=static
+  BEFORE: 629aec7
 
 jobs:
   profile:
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-latest]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     defaults:
       run:
@@ -29,54 +31,54 @@ jobs:
         with:
           fetch-depth: 0
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo build --release --bin verify --bin synth
+      - name: Both versions
+        run: |
+          cargo build --release --bin verify --bin synth
+          git worktree add "$RUNNER_TEMP/before" "$BEFORE"
+          cargo build --release --bin verify --manifest-path "$RUNNER_TEMP/before/Cargo.toml" --target-dir "$RUNNER_TEMP/before/target"
       - name: perf
         run: |
           sudo apt-get update -qq
-          cat /sys/kernel/mm/transparent_hugepage/enabled
           sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" >/dev/null
-          sudo sysctl -qw kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          sudo sysctl -qw kernel.perf_event_paranoid=-1
           lscpu | grep -E '^(Model name|CPU\(s\)|L1d|L2|L3)' | tr -s ' ' | tee profile.txt
+          echo "huge pages: $(cat /sys/kernel/mm/transparent_hugepage/enabled)" | tee -a profile.txt
       - name: Download the day
         run: |
           curl -sS --fail --retry 3 -o "$RUNNER_TEMP/day.gz" "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/$FILE"
-      - name: One binary for each step of the new layout
-        run: |
-          # The book before, and after each of the three changes.
-          for step in 0:629aec7 1:2065330 2:8d9dcc6 3:9842da8; do
-            git checkout -q "${step#*:}" -- crates/core/src/book.rs crates/core/src/lib.rs
-            git show "${step#*:}:crates/core/src/index.rs" > crates/core/src/index.rs 2>/dev/null || rm -f crates/core/src/index.rs
-            cargo build -q --release --bin verify
-            cp target/release/verify "$RUNNER_TEMP/step${step%:*}"
-          done
-          git checkout -q HEAD -- crates/core/src
       - name: The same days read by each
         run: |
           mkfifo ctl ack
           export PERF_CTL=ctl PERF_ACK=ack
           events=cycles:u,instructions:u,r0003:u,r0024:u
-          measured() {  # binary, label; the day on standard input
-            perf stat -D -1 --control fifo:ctl,ack -e "$events" -o stat.txt -- "$1" - --speed > out.txt
+          before="$RUNNER_TEMP/before/target/release/verify"
+          after=target/release/verify
+          measured() {  # label, binary, mode; the day on standard input
+            perf stat -D -1 --control fifo:ctl,ack -e "$events" -o stat.txt -- "$2" - "$3" > out.txt
             {
-              echo "== $2"
+              echo "== $1"
               grep -E '^(read into|most)' out.txt
-              grep -E 'cycles|instructions|r0' stat.txt
+              grep -E 'cycles|instructions|r0' stat.txt | grep -v 'not supported'
             } | tee -a profile.txt
           }
+          rounds() {  # name of the day, then a command that writes it to standard output
+            day=$1; shift
+            for round in 1 2; do
+              "$@" | measured "$day, before, round $round" "$before" --speed
+              "$@" | measured "$day, new layout one message at a time, round $round" "$after" --one-by-one
+              "$@" | measured "$day, new layout reading ahead, round $round" "$after" --speed
+            done
+          }
           target/release/synth > "$RUNNER_TEMP/gen.itch"
-          for step in 0 1 2 3 0; do
-            measured "$RUNNER_TEMP/step$step" "generated day, step $step" < "$RUNNER_TEMP/gen.itch"
-          done
+          rounds "generated day" cat "$RUNNER_TEMP/gen.itch"
           rm "$RUNNER_TEMP/gen.itch"
-          for step in 0 1 2 3 0; do
-            gunzip -c "$RUNNER_TEMP/day.gz" | measured "$RUNNER_TEMP/step$step" "real day, step $step"
-          done
-          for step in 0 3; do
-            gunzip -c "$RUNNER_TEMP/day.gz" \
-              | GLIBC_TUNABLES=glibc.malloc.hugetlb=1 measured "$RUNNER_TEMP/step$step" "real day, step $step, huge pages asked for"
-          done
+          rounds "real day" gunzip -c "$RUNNER_TEMP/day.gz"
+          gunzip -c "$RUNNER_TEMP/day.gz" \
+            | GLIBC_TUNABLES=glibc.malloc.hugetlb=1 measured "real day, before, huge pages asked for" "$before" --speed
+          gunzip -c "$RUNNER_TEMP/day.gz" \
+            | GLIBC_TUNABLES=glibc.malloc.hugetlb=1 measured "real day, reading ahead, huge pages asked for" "$after" --speed
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: profile
+          name: profile-${{ matrix.runner }}
           path: profile.txt

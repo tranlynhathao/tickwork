@@ -96,33 +96,38 @@ fn compare(input: &mut dyn Read, every: u64) -> Result<(), String> {
     let (mut fast, mut slow) = (Book::new(), RefBook::default());
     let (mut day, mut full) = (Day::new(), 0u64);
     let bytes = pieces(input, |piece| {
-        for item in itch::messages(piece) {
-            let Ok(msg) = item else {
-                day.unreadable += 1;
-                continue;
-            };
-            day.see(&msg);
-            slow.apply(&msg);
-            let effect = fast.apply(&msg);
+        // Through `apply_all`, so that the whole day also checks the reading ahead.
+        let (mut wrong, mut unreadable) = (Ok(()), 0);
+        let readable = itch::messages(piece).filter_map(|item| item.inspect_err(|_| unreadable += 1).ok());
+        fast.apply_all(readable, |fast, msg, effect| {
+            if wrong.is_err() {
+                return;
+            }
+            day.see(msg);
+            slow.apply(msg);
             let count = day.count;
             let here = |e: String| format!("message {count}: {e}");
-            if let Some(r) = effect.removed {
-                slow.compare_level(&fast, r.locate, r.side, r.price).map_err(here)?;
-            }
-            if let Some(a) = effect.added {
-                day.ordered[usize::from(a.locate)] = true;
-                slow.compare_level(&fast, a.locate, a.side, a.price).map_err(here)?;
-            }
-            if slow.len() != fast.len() || slow.anomalies != fast.anomalies {
-                return Err(here("order counts differ".into()));
-            }
-            day.peak = day.peak.max(fast.len());
-            if count % every == 0 {
-                slow.compare(&fast).map_err(here)?;
-                full += 1;
-            }
-        }
-        Ok(())
+            wrong = (|| {
+                if let Some(r) = effect.removed {
+                    slow.compare_level(fast, r.locate, r.side, r.price).map_err(here)?;
+                }
+                if let Some(a) = effect.added {
+                    day.ordered[usize::from(a.locate)] = true;
+                    slow.compare_level(fast, a.locate, a.side, a.price).map_err(here)?;
+                }
+                if slow.len() != fast.len() || slow.anomalies != fast.anomalies {
+                    return Err(here("order counts differ".into()));
+                }
+                day.peak = day.peak.max(fast.len());
+                if count % every == 0 {
+                    slow.compare(fast).map_err(here)?;
+                    full += 1;
+                }
+                Ok(())
+            })();
+        });
+        day.unreadable += unreadable;
+        wrong
     })?;
     slow.compare(&fast).map_err(|e| format!("at the end: {e}"))?;
     day.print(bytes);
@@ -287,7 +292,7 @@ fn shape(input: &mut dyn Read) -> Result<(), String> {
     Ok(())
 }
 
-fn speed(input: &mut dyn Read) -> Result<(), String> {
+fn speed(input: &mut dyn Read, one_by_one: bool) -> Result<(), String> {
     let mut counters = Counters::from_env()?;
     let mut book = Book::new();
     let mut day = Day::new();
@@ -301,8 +306,14 @@ fn speed(input: &mut dyn Read) -> Result<(), String> {
         reading += t.elapsed();
         counters.tell("enable\n")?;
         let t = Instant::now();
-        for msg in itch::messages(piece).flatten() {
-            std::hint::black_box(book.apply(&msg));
+        if one_by_one {
+            for msg in itch::messages(piece).flatten() {
+                std::hint::black_box(book.apply(&msg));
+            }
+        } else {
+            book.apply_all(itch::messages(piece).flatten(), |_, _, effect| {
+                std::hint::black_box(effect);
+            });
         }
         booking += t.elapsed();
         counters.tell("disable\n")?;
@@ -344,18 +355,19 @@ fn peak_memory() -> Option<String> {
 
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let path = args.next().ok_or("usage: verify FILE|- [--every N | --speed | --shape]")?;
+    let path = args.next().ok_or("usage: verify FILE|- [--every N | --speed | --one-by-one | --shape]")?;
     let mut input: Box<dyn Read> = if path == "-" {
         Box::new(std::io::stdin().lock())
     } else {
         Box::new(File::open(&path).map_err(|e| format!("{path}: {e}"))?)
     };
     match (args.next().as_deref(), args.next()) {
-        (Some("--speed"), None) => speed(&mut input)?,
+        (Some("--speed"), None) => speed(&mut input, false)?,
+        (Some("--one-by-one"), None) => speed(&mut input, true)?,
         (Some("--shape"), None) => shape(&mut input)?,
         (Some("--every"), Some(n)) => compare(&mut input, n.parse().map_err(|e| format!("--every: {e}"))?)?,
         (None, _) => compare(&mut input, 1_000_000)?,
-        _ => return Err("usage: verify FILE|- [--every N | --speed | --shape]".into()),
+        _ => return Err("usage: verify FILE|- [--every N | --speed | --one-by-one | --shape]".into()),
     }
     if let Some(line) = peak_memory() {
         println!("{line}");
