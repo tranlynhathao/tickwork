@@ -256,7 +256,11 @@ pub unsafe extern "C" fn tw_costs(
         let (adv, sigma) = costs::liquidity(close, volume, vwap, panel.names, charges.window);
         let forward = score::forward_returns(close, panel.names, 1, 1);
         let target = score::weights(signal, panel.names);
-        let book = costs::execute(&target, &forward, &adv, &sigma, panel.names, &charges);
+        let book = costs::execute(&target, &forward, &adv, &sigma, panel.names, &charges, None);
+        // The same target traded only where that had paid, chosen on the days before.
+        let walk = costs::Walk { first: 0, train: 252, test: 63, delay: 1 };
+        let (less_often, chosen) =
+            costs::cost_aware(&target, &forward, &adv, &sigma, panel.names, &charges, walk);
         // What is left after each charge in turn, day by day.
         let less = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a - b).collect::<Vec<_>>();
         let spread = less(&book.gross, &book.spread);
@@ -274,9 +278,33 @@ pub unsafe extern "C" fn tw_costs(
             list(sums, number)
         };
         let yearly = |days: &[f64]| number(days.iter().sum::<f64>() / days.len() as f64 * 252.0);
+        // Both ways of trading over the days the second one may trade.
+        let from = (walk.first + walk.test).min(book.ideal.len().saturating_sub(1));
+        let side = |b: &costs::Book| {
+            let net = b.net();
+            format!(
+                "{{\"curve\":{},\"spread\":{},\"impact\":{},\"borrow\":{},\"net\":{},\"traded\":{}}}",
+                curve(&net[from..]),
+                yearly(&b.spread[from..]),
+                yearly(&b.impact[from..]),
+                yearly(&b.borrow[from..]),
+                yearly(&net[from..]),
+                number(b.traded[from..].iter().sum::<f64>() / (b.traded.len() - from) as f64),
+            )
+        };
+        let aware = format!(
+            "{{\"from\":{from},\"made\":{},\"curve\":{},\"every\":{},\"less\":{},\"stretches\":{},\"out\":{}}}",
+            yearly(&book.ideal[from..]),
+            curve(&book.ideal[from..]),
+            side(&book),
+            side(&less_often),
+            chosen.len(),
+            chosen.iter().filter(|c| c.is_none()).count(),
+        );
         let out = format!(
             "{{\"curve\":{{\"ideal\":{},\"spread\":{},\"impact\":{},\"net\":{}}},\"yearly\":{{\"ideal\":{},\
-             \"limit\":{},\"spread\":{},\"impact\":{},\"borrow\":{},\"net\":{}}},\"built\":{},\"traded\":{}}}",
+             \"limit\":{},\"spread\":{},\"impact\":{},\"borrow\":{},\"net\":{}}},\"built\":{},\"traded\":{},\
+             \"aware\":{aware}}}",
             curve(&book.ideal),
             curve(&spread),
             curve(&impact),

@@ -65,7 +65,9 @@ fieldset input:focus-visible + span { outline: 2px solid var(--ours); outline-of
 #chips button[aria-pressed="true"] { border-color: var(--ours); box-shadow: inset 0 0 0 1px var(--ours); }
 #wrong { color: var(--ask); font-weight: 600; }
 #curve { display: block; width: 100%; height: clamp(15rem, 40vh, 22rem); }
-#money { margin-top: .5rem; }
+#money, #habit { margin-top: .5rem; }
+.key b { font-weight: 400; }
+#receipt thead th { border-top: 0; color: var(--soft); font-weight: 400; font-size: .9rem; text-align: right; }
 .key i.line.before { background: var(--bid); }
 .key i.line.gap { background: var(--ask); }
 .key i.line.kept { background: var(--ours); height: .28rem; }
@@ -81,6 +83,10 @@ fieldset input:focus-visible + span { outline: 2px solid var(--ours); outline-of
 #receipt i.gap, #receipt i.push { background: var(--ask); }
 #receipt i.kept { background: var(--ours); }
 #receipt tr.total th, #receipt tr.total td { border-top: 2px solid var(--ink); font-weight: 700; }
-@media (max-width: 34rem) { #receipt td.bar { display: none; } }
+@media (max-width: 34rem) {
+  #receipt td.bar { display: none; }
+  #receipt td.amount { font-size: .92rem; }
+  #receipt th, #receipt td { padding-right: .45rem; }
+}
 figcaption { color: var(--soft); font-size: .85rem; }
 #detail { color: var(--soft); font-variant-numeric: tabular-nums; }

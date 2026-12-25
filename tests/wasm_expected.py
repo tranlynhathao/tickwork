@@ -56,8 +56,26 @@ def main(out: Path) -> None:
             spread = p["gross"] - p["spread"]
             yearly = {k: float(p[k].mean() * research.YEAR) for k in ("ideal", "net", *research.ITEMS)}
             curves = {"ideal": p["ideal"], "spread": spread, "impact": spread - p["impact"], "net": p["net"]}
+            adv, sigma = research.liquidity(panel.close, panel.volume, panel.vwap, costs.window)
+            forward = research.forward_returns(panel.close)
+            less = research.cost_aware(research.weights(signal), forward, adv, sigma, costs)
+            chosen = less.pop("chosen")
+            # Both ways of trading from day 63, where the second may start.
+            aware = {
+                "stretches": len(chosen),
+                "out": sum(width is None for width in chosen),
+                **{
+                    name: {
+                        "curve": np.cumsum(book["net"][63:]).tolist(),
+                        "net": float(book["net"][63:].mean() * research.YEAR),
+                        "traded": float(book["traded"][63:].mean()),
+                    }
+                    for name, book in (("every", p), ("less", less))
+                },
+            }
             charged.append(
                 {
+                    "aware": aware,
                     "formula": formula,
                     "params": params,
                     "yearly": yearly,

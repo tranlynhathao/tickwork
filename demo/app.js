@@ -304,14 +304,21 @@ function research(tw, size) {
   });
   $("chips").replaceChildren(...chips);
 
-  // The book's value over time: before costs, after the price gap, and after every cost.
+  const less = () => document.querySelector("input[name=habit]:checked").value === "less";
+
+  // The book's value over time: before costs, after every cost, and between them either what is left after
+  // the price gap, or what is left when every change is followed.
   function curve() {
     const { g, w, h } = surface($("curve"));
-    const lines = [["--bid", account.curve.ideal, 2], ["--ask", account.curve.spread, 2], ["--ours", account.curve.net, 3]];
+    const aware = account.aware;
+    const [before, middle, kept] = less()
+      ? [aware.curve, aware.every.curve, aware.less.curve]
+      : [account.curve.ideal, account.curve.spread, account.curve.net];
+    const lines = [["--bid", before, 2], ["--ask", middle, 2], ["--ours", kept, 3]];
     const all = lines.flatMap(([, values]) => values).map((v) => v * capital);
     const low = Math.min(0, ...all), high = Math.max(0, ...all);
     const pad = { left: 64, right: 8, top: 10, bottom: 22 };
-    const count = account.curve.net.length;
+    const count = kept.length;
     const y = (v) => pad.top + ((high - v) / (high - low || 1)) * (h - pad.top - pad.bottom);
     const x = (i) => pad.left + (i / Math.max(1, count - 1)) * (w - pad.left - pad.right);
     g.fillStyle = css("--soft");
@@ -347,38 +354,79 @@ function research(tw, size) {
     }
   }
 
-  // Where the money goes, item by item.
+  // Where the money goes, item by item: for one way of trading, or for the two side by side.
   function receipt() {
-    const year = Object.fromEntries(Object.entries(account.yearly).map(([k, v]) => [k, v * capital]));
+    const dollarsOf = (v) => v * capital;
+    let columns, made;
+    if (less()) {
+      made = dollarsOf(account.aware.made);
+      columns = [account.aware.every, account.aware.less].map((way) => {
+        const [spread, impact, borrow, net] = [way.spread, way.impact, way.borrow, way.net].map(dollarsOf);
+        return { spread, impact, borrow, net, missed: net + spread + impact + borrow - made, traded: way.traded };
+      });
+    } else {
+      const year = account.yearly;
+      made = dollarsOf(year.ideal);
+      const [spread, impact, borrow, net] = [year.spread, year.impact, year.borrow, year.net].map(dollarsOf);
+      columns = [{ spread, impact, borrow, net, missed: -dollarsOf(year.limit) }];
+    }
     const items = [
-      ["Made before any cost", "", year.ideal, "before"],
-      ["The price gap", "You buy a little above and sell a little below.", -year.spread, "gap"],
-      ["Your own orders move the price", "The bigger the order, the worse the price you get.", -year.impact, "push"],
-      ["Borrowing", "Selling shares you do not have means renting them.", -year.borrow, "push"],
-      ["Orders too large for a day", "Trading that had to wait, for better or worse.", -year.limit, "push"],
-      ["What you keep", "", year.net, "kept"],
+      ["Made before any cost", "", columns.map(() => made), "before"],
+      ["The price gap", "You buy a little above and sell a little below.", columns.map((c) => -c.spread), "gap"],
+      ["Your own orders move the price", "The bigger the order, the worse the price you get.", columns.map((c) => -c.impact), "push"],
+      ["Borrowing", "Selling shares you do not have means renting them.", columns.map((c) => -c.borrow), "push"],
+      [
+        less() ? "Trading that waited or was skipped" : "Orders too large for a day",
+        less() ? "What holding something else than the rule asked for made or lost." : "Trading that had to wait, for better or worse.",
+        columns.map((c) => c.missed),
+        "push",
+      ],
+      ["What you keep", "", columns.map((c) => c.net), "kept"],
     ];
-    const widest = Math.max(...items.map((i) => Math.abs(i[2]))) || 1;
+    const widest = Math.max(...items.flatMap((i) => i[2].map(Math.abs))) || 1;
     const rows = items
-      .filter(([, , v, kind]) => kind === "before" || kind === "kept" || Math.abs(v) >= 1)
-      .map(([name, why, v, kind]) => {
+      .filter(([, , values, kind]) => kind === "before" || kind === "kept" || values.some((v) => Math.abs(v) >= 1))
+      .map(([name, why, values, kind]) => {
         const row = el("tr", kind === "kept" ? "total" : "");
         const what = el("th", "", name);
         what.scope = "row";
         if (why) what.append(el("small", "", why));
-        const bar = el("td", "bar");
-        const fill = el("i", kind);
-        fill.style.width = `${(100 * Math.abs(v)) / widest}%`;
-        bar.append(fill);
-        row.append(what, el("td", "amount", dollars(v)), bar);
+        row.append(what, ...values.map((v) => el("td", "amount", dollars(v))));
+        if (values.length === 1) {
+          const bar = el("td", "bar");
+          const fill = el("i", kind);
+          fill.style.width = `${(100 * Math.abs(values[0])) / widest}%`;
+          bar.append(fill);
+          row.append(bar);
+        }
         return row;
       });
-    $("receipt").tBodies[0].replaceChildren(...rows);
-    return year;
+    const table = $("receipt");
+    const head = [];
+    if (less()) {
+      const row = el("tr", "");
+      row.append(...["", "Every change", "Only when it pays"].map((text) => el("th", "", text)));
+      head.push(row);
+      const traded = el("tr", "");
+      const what = el("th", "", "Traded a day, of the money");
+      what.scope = "row";
+      traded.append(what, ...columns.map((c) => el("td", "amount", `${(100 * c.traded).toFixed(1)}%`)));
+      rows.push(traded);
+    }
+    table.tHead.replaceChildren(...head);
+    table.tBodies[0].replaceChildren(...rows);
+    table.caption.textContent = less()
+      ? "A year of this rule, in dollars, counted after the first three months, which the choice has to look back at"
+      : "A year of this rule, in dollars";
+    $("middle").textContent = less() ? "following every change, after every cost" : "after the price gap";
   }
 
-  function verdict(year) {
-    const of = capital >= 1e6 ? `$${capital / 1e6} million` : `$${capital.toLocaleString("en-US")}`;
+  const amount = () => (capital >= 1e6 ? `$${capital / 1e6} million` : `$${capital.toLocaleString("en-US")}`);
+
+  function verdict() {
+    if (less()) return verdictLess();
+    const year = Object.fromEntries(Object.entries(account.yearly).map(([k, v]) => [k, v * capital]));
+    const of = amount();
     const paid = year.ideal - year.net;
     if (year.ideal <= 0)
       return `This rule loses money even before costs: ${dollars(year.ideal)} a year on ${of}. Trading it, you end up with ${dollars(year.net)}.`;
@@ -387,6 +435,17 @@ function research(tw, size) {
     const times = paid / year.ideal;
     const more = times >= 2 ? `, ${times.toFixed(0)} times what it made` : "";
     return `The costs ate the profit. On ${of} the rule made ${unsigned(year.ideal)} a year, trading it cost ${unsigned(paid)}${more}, and you end up with ${dollars(year.net)}.`;
+  }
+
+  function verdictLess() {
+    const { every, less: way, stretches, out } = account.aware;
+    const [was, now] = [every.net, way.net].map((v) => Math.round(v * capital));
+    if (out === stretches)
+      return `Knowing the costs, this rule was never worth trading on ${amount()}: you keep $0 a year instead of ${dollars(was)}.`;
+    const traded = `traded ${(100 * way.traded).toFixed(1)}% of the money a day instead of ${(100 * every.traded).toFixed(0)}%`;
+    const waited = out ? `, staying out in ${out} of ${stretches} three-month stretches` : "";
+    const after = now > 0 ? "It still makes money after every cost." : now > was ? "Still a loss, only a smaller one." : "Here that did not help.";
+    return `Trading only when it had paid, the rule ${traded}${waited}: you end up with ${dollars(now)} a year instead of ${dollars(was)}. ${after}`;
   }
 
   function fail(message) {
@@ -416,12 +475,14 @@ function research(tw, size) {
     if (report.sharpe_day === null) {
       account = null;
       $("verdict").textContent = "This formula never tells one stock from another, so there is nothing to trade.";
+      $("receipt").tHead.replaceChildren();
       $("receipt").tBodies[0].replaceChildren();
       $("luck").textContent = $("detail").textContent = "";
       surface($("curve"));
       return;
     }
-    $("verdict").textContent = verdict(receipt());
+    receipt();
+    $("verdict").textContent = verdict();
     const tries = answer.tried === 1 ? "one try" : `${answer.tried} tries`;
     const sure = report.deflated * 100;
     // A probability this close to one is not certainty, and is not written as if it were.
@@ -442,7 +503,7 @@ function research(tw, size) {
     event.preventDefault();
     score();
   };
-  document.querySelectorAll("input[name=money]").forEach((input) => (input.onchange = score));
+  document.querySelectorAll("#money input, #habit input").forEach((input) => (input.onchange = score));
   box.value = EXAMPLES["5-day reversal"];
   return { score, redraw: () => account && !$("answer").hidden && curve() };
 }

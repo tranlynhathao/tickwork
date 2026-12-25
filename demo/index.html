@@ -84,22 +84,29 @@
         <label><input type="radio" name="money" value="10000000"><span>$10 million</span></label>
         <label><input type="radio" name="money" value="100000000"><span>$100 million</span></label>
       </fieldset>
+      <fieldset id="habit">
+        <legend>Knowing the costs</legend>
+        <label><input type="radio" name="habit" value="every" checked><span>Follow every change</span></label>
+        <label><input type="radio" name="habit" value="less"><span>Trade only when it pays</span></label>
+      </fieldset>
       <figure>
         <canvas id="curve" role="img" aria-label="Money made over time, before costs and after them"></canvas>
         <figcaption class="key">
           <span><i class="line before"></i>before any cost</span>
-          <span><i class="line gap"></i>after the price gap</span>
+          <span><i class="line gap"></i><b id="middle">after the price gap</b></span>
           <span><i class="line kept"></i>what you keep, after every cost</span>
         </figcaption>
       </figure>
-      <table id="receipt"><caption>A year of this rule, in dollars</caption><tbody></tbody></table>
+      <table id="receipt"><caption></caption><thead></thead><tbody></tbody></table>
       <p id="luck"></p>
       <p id="detail"></p>
     </div>
     <p class="note">These bars are made up, with a weak five-day reversal planted in them, so reversal rules make a little
       before costs; on real prices expect less. The charges are assumptions: 0.05% of every trade for the price gap, the
       square-root law for price impact (<a href="https://arxiv.org/abs/1105.1694">Tóth et al., 2011</a>), 0.5% a year to
-      borrow, and no order above 5% of what a stock usually trades in a day.</p>
+      borrow, and no order above 5% of what a stock usually trades in a day. Trading only when it pays leaves a stock alone
+      while it is near where the rule wants it, further off where trading costs more; how far, or whether to trade at all, is
+      chosen every three months from the months before.</p>
   </section>
 </main>
 <script type="module" src="app.js"></script>

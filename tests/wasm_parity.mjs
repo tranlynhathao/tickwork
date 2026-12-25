@@ -42,8 +42,17 @@ want.scores.forEach((expected, i) => {
 console.log(`${want.scores.length} score reports agree to 1e-9`);
 
 // Costs: what each charge takes and what is left, day by day.
-for (const { formula, params, yearly, curve } of want.costs) {
+for (const { formula, params, yearly, curve, aware } of want.costs) {
   const got = tw.costs(formula, params);
+  assert.equal(got.aware.stretches, aware.stretches, `stretches, ${formula}`);
+  assert.equal(got.aware.out, aware.out, `stretches stayed out, ${formula}`);
+  for (const name of ["every", "less"]) {
+    const [mine, theirs] = [got.aware[name], aware[name]];
+    close(mine.net, theirs.net, `${name}: net a year, ${formula}`);
+    close(mine.traded, theirs.traded, `${name}: traded a day, ${formula}`);
+    assert.equal(mine.curve.length, theirs.curve.length, `${name} curve of ${formula}`);
+    theirs.curve.forEach((v, i) => close(mine.curve[i], v, `${name}[${i}] of ${formula}`));
+  }
   for (const [key, value] of Object.entries(yearly)) close(got.yearly[key], value, `${key} a year, ${formula}`);
   for (const [key, values] of Object.entries(curve)) {
     assert.equal(got.curve[key].length, values.length, `${key} curve of ${formula}`);
