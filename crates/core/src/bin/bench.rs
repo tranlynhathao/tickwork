@@ -208,12 +208,12 @@ fn over_udp(data: &[u8], instruments: u16, rate: u64, messages: u64) -> io::Resu
                 for line in lines {
                     udp::send(&socket, &packet, line)?;
                 }
-                udp::answer(&server, &store, &mut faultless)?;
+                udp::answer(&server, SESSION, &store, &mut faultless)?;
             }
             let end = Header { session: SESSION, sequence: messages + 1, count: END_OF_SESSION };
             let end: [u8; HEADER] = end.to_bytes();
             while !stop.load(Ordering::Relaxed) {
-                udp::answer(&server, &store, &mut faultless)?;
+                udp::answer(&server, SESSION, &store, &mut faultless)?;
                 for line in lines {
                     udp::send(&socket, &end, line)?;
                 }
