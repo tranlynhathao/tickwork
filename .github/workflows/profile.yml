@@ -26,50 +26,55 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo build --release --bin verify --bin synth
       - name: perf
         run: |
           sudo apt-get update -qq
+          cat /sys/kernel/mm/transparent_hugepage/enabled
           sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" >/dev/null
           sudo sysctl -qw kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
           lscpu | grep -E '^(Model name|CPU\(s\)|L1d|L2|L3)' | tr -s ' ' | tee profile.txt
       - name: Download the day
         run: |
           curl -sS --fail --retry 3 -o "$RUNNER_TEMP/day.gz" "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/$FILE"
-      - name: Generated days, one thing changed at a time
+      - name: One binary for each step of the new layout
+        run: |
+          # The book before, and after each of the three changes.
+          for step in 0:629aec7 1:2065330 2:8d9dcc6 3:9842da8; do
+            git checkout -q "${step#*:}" -- crates/core/src/book.rs crates/core/src/lib.rs
+            git show "${step#*:}:crates/core/src/index.rs" > crates/core/src/index.rs 2>/dev/null || rm -f crates/core/src/index.rs
+            cargo build -q --release --bin verify
+            cp target/release/verify "$RUNNER_TEMP/step${step%:*}"
+          done
+          git checkout -q HEAD -- crates/core/src
+      - name: The same days read by each
         run: |
           mkfifo ctl ack
           export PERF_CTL=ctl PERF_ACK=ack
           events=cycles:u,instructions:u,r0003:u,r0024:u
-          for shape in "--plain" "--instruments 8000 --resting 100000" "--instruments 8000 --resting 400000" \
-              "--instruments 8000 --resting 1500000" "--instruments 500 --resting 400000"; do
-            target/release/synth $shape > "$RUNNER_TEMP/gen.itch"
-            echo "\$ synth $shape > gen.itch; verify gen.itch --shape; perf stat -e $events -- verify gen.itch --speed" | tee -a profile.txt
-            target/release/verify "$RUNNER_TEMP/gen.itch" --shape | grep -E 'messages|resting|busiest|levels' | tee -a profile.txt
-            perf stat -D -1 --control fifo:ctl,ack -e "$events" -o stat.txt -- target/release/verify "$RUNNER_TEMP/gen.itch" --speed \
-              | grep -E '^(read|most)' | tee -a profile.txt
-            grep -E 'cycles|instructions|r0|elapsed' stat.txt | tee -a profile.txt
+          measured() {  # binary, label; the day on standard input
+            perf stat -D -1 --control fifo:ctl,ack -e "$events" -o stat.txt -- "$1" - --speed > out.txt
+            {
+              echo "== $2"
+              grep -E '^(read into|most)' out.txt
+              grep -E 'cycles|instructions|r0' stat.txt
+            } | tee -a profile.txt
+          }
+          target/release/synth > "$RUNNER_TEMP/gen.itch"
+          for step in 0 1 2 3 0; do
+            measured "$RUNNER_TEMP/step$step" "generated day, step $step" < "$RUNNER_TEMP/gen.itch"
           done
           rm "$RUNNER_TEMP/gen.itch"
-      - name: Instructions the cycles fall on, on the real day
-        run: |
-          rm -f ctl ack && mkfifo ctl ack
-          export PERF_CTL=ctl PERF_ACK=ack
-          sudo apt-get install -y -qq llvm >/dev/null
-          gunzip -c "$RUNNER_TEMP/day.gz" \
-            | perf record -D -1 --control fifo:ctl,ack -F 1000 -e cycles:u -o perf.data -- target/release/verify - --speed >/dev/null
-          perf script -i perf.data -F ip | tr -d ' ' > ips.txt
-          total=$(wc -l < ips.txt)
-          echo "== $total samples of cycles; the addresses with the most" | tee -a profile.txt
-          sort ips.txt | uniq -c | sort -rn > counted.txt
-          symbolizer=$(command -v llvm-symbolizer || ls /usr/lib/llvm-*/bin/llvm-symbolizer | tail -1)
-          objdump=$(command -v llvm-objdump || ls /usr/lib/llvm-*/bin/llvm-objdump | tail -1)
-          head -20 counted.txt | while read -r count ip; do
-            echo "-- $(( 1000 * count / total )) per thousand at $ip"
-            "$symbolizer" --obj=target/release/verify --inlines -C "0x$ip" | sed -E 's#/home/runner/work/tickwork/tickwork/##; s#/rustc/[0-9a-f]+/##; s#/home/runner/.cargo/registry/src/[^/]+/##'
-            "$objdump" -d --no-show-raw-insn --start-address=$(( 0x$ip - 16 )) --stop-address=$(( 0x$ip + 4 )) target/release/verify | grep -E '^ +[0-9a-f]+:'
-          done | tee -a profile.txt
+          for step in 0 1 2 3 0; do
+            gunzip -c "$RUNNER_TEMP/day.gz" | measured "$RUNNER_TEMP/step$step" "real day, step $step"
+          done
+          for step in 0 3; do
+            gunzip -c "$RUNNER_TEMP/day.gz" \
+              | GLIBC_TUNABLES=glibc.malloc.hugetlb=1 measured "$RUNNER_TEMP/step$step" "real day, step $step, huge pages asked for"
+          done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
