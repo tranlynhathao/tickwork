@@ -119,3 +119,14 @@ fn a_spoilt_day_over_udp() {
     assert!(sent.dropped > 0 && sent.reordered > 0 && sent.duplicated > 0);
     assert!(got.requests > 0, "a tenth lost on each line leaves gaps to ask for");
 }
+
+/// Found by fuzzing: a packet whose last message has the number just under the largest.
+#[test]
+fn messages_numbered_up_to_the_largest_number_do_not_overflow() {
+    let header = Header { session: *b"FUZZ000001", sequence: u64::MAX - 3, count: 3 };
+    let mut packet = header.to_bytes().to_vec();
+    packet.extend_from_slice(&[0; 6]);
+    let mut stream = Stream::new(None);
+    stream.on_packet(0, &packet, |_, _| panic!("nothing before it has arrived")).unwrap();
+    assert_eq!(stream.next(), 1);
+}
