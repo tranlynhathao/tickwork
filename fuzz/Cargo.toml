@@ -16,3 +16,9 @@ name = "feed"
 path = "fuzz_targets/feed.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "mold"
+path = "fuzz_targets/mold.rs"
+test = false
+doc = false

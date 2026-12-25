@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, next]
+    branches: [main, next, 'r[0-9]-*']
   pull_request:
   workflow_dispatch:
 
@@ -28,6 +28,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --release
+      - name: A spoilt day over UDP, the book compared after every message
+        run: cargo run --release --bin feed
       - name: Model-check the queue
         run: RUSTFLAGS="--cfg loom" cargo test --release -p tickwork-core --test spsc_loom
 
@@ -39,6 +41,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo install cargo-fuzz --locked
       - run: cargo fuzz run feed -- -max_total_time=300 -rss_limit_mb=4096
+      - name: The packet reader
+        run: cargo fuzz run mold -- -max_total_time=180 -rss_limit_mb=4096 -max_len=8192
 
   bench:
     runs-on: ubuntu-latest
