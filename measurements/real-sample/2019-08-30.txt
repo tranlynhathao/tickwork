@@ -1,0 +1,42 @@
+file 08302019.NASDAQ_ITCH50.gz from https://emi.nasdaq.com/ITCH/, 4075649457 bytes compressed
+SHA-256 of the compressed file 2f6639a37487f377851883ed54171f5565f164556c1855a28abc8475ce408b47
+SHA-256 of its first 200 MiB uncompressed e61576a9ba309e63e6c81bdc865915141ed82752177ab95bdcd104ef7cd6c0d9
+commit f6f7e53e27bc6f7650eeb2fbed7103bacac550cb, run 51824996060
+CPU(s): 4
+Model name: AMD EPYC 9V74 80-Core Processor
+               total        used        free      shared  buff/cache   available
+Mem:            15Gi       1.0Gi       8.8Gi        46Mi       6.2Gi        14Gi
+$ gunzip -c day.gz | verify - --every 5000000
+bytes 9501203136, messages 310317357, unreadable frames 0
+instruments listed 8841, with orders 8826
+orders resting at the most 1958237
+Anomalies { unknown_order: 0, duplicate_order: 0, overfill: 0, empty_order: 0 }
+equal after every message; whole book compared 63 times
+most memory held 351 MiB
+$ gunzip -c day.gz | verify - --speed
+bytes 9501203136, messages 310317357, unreadable frames 0
+instruments listed 8841, with orders 8826
+orders resting at the most 1955746
+(orders resting are looked at once every 16 MiB of input)
+read 3.79 s, 81.9 million messages a second
+read into the book 41.64 s, 7.5 million messages a second
+whole run 85 s, waiting for the input included
+most memory held 169 MiB
+$ gunzip -c day.gz | verify - --speed
+bytes 9501203136, messages 310317357, unreadable frames 0
+instruments listed 8841, with orders 8826
+orders resting at the most 1955746
+(orders resting are looked at once every 16 MiB of input)
+read 3.78 s, 82.2 million messages a second
+read into the book 41.58 s, 7.5 million messages a second
+whole run 85 s, waiting for the input included
+most memory held 169 MiB
+$ gunzip -c day.gz | verify - --speed
+bytes 9501203136, messages 310317357, unreadable frames 0
+instruments listed 8841, with orders 8826
+orders resting at the most 1955746
+(orders resting are looked at once every 16 MiB of input)
+read 3.78 s, 82.0 million messages a second
+read into the book 41.31 s, 7.5 million messages a second
+whole run 85 s, waiting for the input included
+most memory held 169 MiB
