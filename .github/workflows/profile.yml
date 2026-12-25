@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo build --release --bin verify
+      - run: cargo build --release --bin verify --bin synth
       - name: perf
         run: |
           sudo apt-get update -qq
@@ -37,30 +37,38 @@ jobs:
       - name: Download the day
         run: |
           curl -sS --fail --retry 3 -o "$RUNNER_TEMP/day.gz" "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/$FILE"
-      - name: Counters while messages go into the book
+      - name: Generated days, one thing changed at a time
         run: |
           mkfifo ctl ack
           export PERF_CTL=ctl PERF_ACK=ack
-          # Raw Neoverse N2 event numbers, five at a time: there are six counters.
-          for events in cycles:u,instructions:u,r0003:u,r0017:u,r0037:u,r0024:u cycles:u,r4005:u,r0005:u,r002d:u,r0034:u; do
-            echo "\$ gunzip -c day.gz | perf stat -e $events -- verify - --speed" | tee -a profile.txt
-            gunzip -c "$RUNNER_TEMP/day.gz" \
-              | perf stat -D -1 --control fifo:ctl,ack -e "$events" -o stat.txt -- target/release/verify - --speed \
+          events=cycles:u,instructions:u,r0003:u,r0024:u
+          for shape in "--plain" "--instruments 8000 --resting 100000" "--instruments 8000 --resting 400000" \
+              "--instruments 8000 --resting 1500000" "--instruments 500 --resting 400000"; do
+            target/release/synth $shape > "$RUNNER_TEMP/gen.itch"
+            echo "\$ synth $shape > gen.itch; verify gen.itch --shape; perf stat -e $events -- verify gen.itch --speed" | tee -a profile.txt
+            target/release/verify "$RUNNER_TEMP/gen.itch" --shape | grep -E 'messages|resting|busiest|levels' | tee -a profile.txt
+            perf stat -D -1 --control fifo:ctl,ack -e "$events" -o stat.txt -- target/release/verify "$RUNNER_TEMP/gen.itch" --speed \
               | grep -E '^(read|most)' | tee -a profile.txt
-            grep -E 'cycles|instructions|r0|r4|elapsed' stat.txt | tee -a profile.txt
+            grep -E 'cycles|instructions|r0|elapsed' stat.txt | tee -a profile.txt
           done
-      - name: Lines the cycles fall on, with what was inlined into them
+          rm "$RUNNER_TEMP/gen.itch"
+      - name: Instructions the cycles fall on, on the real day
         run: |
+          rm -f ctl ack && mkfifo ctl ack
           export PERF_CTL=ctl PERF_ACK=ack
+          sudo apt-get install -y -qq llvm >/dev/null
           gunzip -c "$RUNNER_TEMP/day.gz" \
             | perf record -D -1 --control fifo:ctl,ack -F 1000 -e cycles:u -o perf.data -- target/release/verify - --speed >/dev/null
           perf script -i perf.data -F ip | tr -d ' ' > ips.txt
           total=$(wc -l < ips.txt)
           echo "== $total samples of cycles; the addresses with the most" | tee -a profile.txt
           sort ips.txt | uniq -c | sort -rn > counted.txt
-          sed -n 1,30p counted.txt | while read -r count ip; do
+          symbolizer=$(command -v llvm-symbolizer || ls /usr/lib/llvm-*/bin/llvm-symbolizer | tail -1)
+          objdump=$(command -v llvm-objdump || ls /usr/lib/llvm-*/bin/llvm-objdump | tail -1)
+          head -20 counted.txt | while read -r count ip; do
             echo "-- $(( 1000 * count / total )) per thousand at $ip"
-            addr2line -i -f -C -p -e target/release/verify "$ip" | sed -E 's#/home/runner/work/tickwork/tickwork/##; s#/rustc/[0-9a-f]+/##; s#/home/runner/.cargo/registry/src/[^/]+/##'
+            "$symbolizer" --obj=target/release/verify --inlines -C "0x$ip" | sed -E 's#/home/runner/work/tickwork/tickwork/##; s#/rustc/[0-9a-f]+/##; s#/home/runner/.cargo/registry/src/[^/]+/##'
+            "$objdump" -d --no-show-raw-insn --start-address=$(( 0x$ip - 16 )) --stop-address=$(( 0x$ip + 4 )) target/release/verify | grep -E '^ +[0-9a-f]+:'
           done | tee -a profile.txt
       - uses: actions/upload-artifact@v7
         if: always()

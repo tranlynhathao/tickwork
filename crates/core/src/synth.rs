@@ -162,3 +162,134 @@ pub fn generate(day: Day) -> Vec<u8> {
     emit(&mut out, &mut book, 0, ts, Body::SystemEvent { code: b'C' });
     out
 }
+
+/// A day with the shape NASDAQ's sample of 30 January 2019 has, where [`generate`]'s is far easier:
+/// many instruments, most of the work on a few of them, sides many levels deep, orders that are
+/// mostly taken back rather than filled, and as many resting as asked for.
+#[derive(Clone, Copy, Debug)]
+pub struct Crowded {
+    pub seed: u64,
+    pub instruments: u16,
+    /// Book messages to write, at least.
+    pub messages: usize,
+    /// Orders resting once the day is under way.
+    pub resting: usize,
+}
+
+struct Name {
+    mid: Price,
+    live: Vec<u64>,
+}
+
+/// How many ticks behind the best a new order goes: at it, or a way back that is now and then long.
+fn behind(rng: &mut Rng) -> u32 {
+    let roll = rng.below(1000);
+    let (from, to) = match roll {
+        0..=599 => (0, 1),
+        600..=849 => (1, 8),
+        850..=969 => (8, 64),
+        970..=995 => (64, 512),
+        _ => (512, 4096),
+    };
+    from + rng.below(u64::from(to - from)) as u32
+}
+
+pub fn crowded(day: Crowded) -> Vec<u8> {
+    let mut rng = Rng(day.seed);
+    let mut book = RefBook::default();
+    let mut out = Vec::new();
+    let mut ts = 34_200_000_000_000u64;
+    let (mut next_order, mut next_match) = (1u64, 1u64);
+    let mut names: Vec<Name> = (0..day.instruments)
+        .map(|_| Name { mid: (5_000 + rng.below(20_000) as u32) * TICK, live: Vec::new() })
+        .collect();
+    // The instrument of rank r gets a share that falls as 1 / (r + 5): the busiest tenth of 8,000
+    // gets about two thirds of the work.
+    let mut share = Vec::with_capacity(names.len());
+    let mut total = 0u64;
+    for rank in 0..names.len() as u64 {
+        total += 1_000_000_000 / (rank + 5);
+        share.push(total);
+    }
+    let emit = |out: &mut Vec<u8>, book: &mut RefBook, locate: u16, ts: u64, body: Body<'_>| {
+        let msg = Message { header: Header { locate, tracking: 0, timestamp: ts }, body };
+        book.apply(&msg);
+        encode(out, &msg);
+    };
+    emit(&mut out, &mut book, 0, ts, Body::SystemEvent { code: b'O' });
+    for locate in 1..=day.instruments {
+        emit(&mut out, &mut book, locate, ts, Body::Directory { stock: &symbol(locate), rest: &[b' '; 20] });
+    }
+    let mut written = 0;
+    while written < day.messages {
+        let pick = rng.below(total);
+        let at = share.partition_point(|&end| end <= pick);
+        let locate = at as u16 + 1;
+        let name = &mut names[at];
+        ts += 1 + rng.below(200);
+        let side = if rng.below(2) == 0 { Side::Buy } else { Side::Sell };
+        // A new price on `side`, behind the mid and never across the other side.
+        let price = |rng: &mut Rng, book: &RefBook, mid: Price, side: Side| {
+            let other = book.best(locate, side.opposite());
+            match side {
+                Side::Buy => {
+                    let top = (mid - TICK).min(other.map_or(Price::MAX, |a| a - TICK));
+                    top - behind(rng) * TICK
+                }
+                Side::Sell => {
+                    let top = (mid + TICK).max(other.map_or(0, |b| b + TICK));
+                    top + behind(rng) * TICK
+                }
+            }
+        };
+        let shares = 100 * (1 + rng.below(8) as u32);
+        // Orders only come until the book is as full as asked; then they go as often as they come.
+        let filling = book.len() < day.resting;
+        let roll = rng.below(1000);
+        if name.live.is_empty() || roll < if filling { 900 } else { 458 } {
+            let price = price(&mut rng, &book, name.mid, side);
+            let stock = symbol(locate);
+            let body = Body::Add { order: next_order, side, shares, stock: &stock, price, mpid: None };
+            emit(&mut out, &mut book, locate, ts, body);
+            name.live.push(next_order);
+            next_order += 1;
+            written += 1;
+            continue;
+        }
+        // Half of what goes is among the last few orders of the instrument, the rest any of them.
+        let n = name.live.len() as u64;
+        let from = if rng.below(2) == 0 { n.saturating_sub(8) } else { 0 };
+        let index = (from + rng.below(n - from)) as usize;
+        let order = name.live[index];
+        let Some((_, side, at_price)) = book.place(order) else {
+            name.live.swap_remove(index);
+            continue;
+        };
+        let roll = rng.below(539);
+        if roll < 22 {
+            // An incoming order takes the front of the best queue on `side`.
+            let Some(best) = book.best(locate, side) else { continue };
+            let Some(&(front, have)) = book.queue(locate, side, best).first() else { continue };
+            let matched = next_match;
+            next_match += 1;
+            let body = Body::Executed { order: front, shares: shares.min(have), matched };
+            emit(&mut out, &mut book, locate, ts, body);
+            // The price drifts after what trades.
+            name.mid = if side == Side::Buy { at_price.max(best) } else { at_price.min(best) };
+        } else if roll < 35 {
+            emit(&mut out, &mut book, locate, ts, Body::Cancel { order, shares: 100 });
+        } else if roll < 109 {
+            let price = price(&mut rng, &book, name.mid, side);
+            let body = Body::Replace { old: order, new: next_order, shares, price };
+            emit(&mut out, &mut book, locate, ts, body);
+            name.live[index] = next_order;
+            next_order += 1;
+        } else {
+            emit(&mut out, &mut book, locate, ts, Body::Delete { order });
+            name.live.swap_remove(index);
+        }
+        written += 1;
+    }
+    emit(&mut out, &mut book, 0, ts, Body::SystemEvent { code: b'C' });
+    out
+}
