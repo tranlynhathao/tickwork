@@ -5,6 +5,7 @@ pub mod book;
 pub mod desk;
 pub mod hist;
 pub mod itch;
+pub mod join;
 pub mod live;
 pub mod mold;
 pub mod refbook;

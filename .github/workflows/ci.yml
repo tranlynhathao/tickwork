@@ -45,6 +45,8 @@ jobs:
       - run: cargo fuzz run feed -- -max_total_time=300 -rss_limit_mb=4096
       - name: The packet reader
         run: cargo fuzz run mold -- -max_total_time=180 -rss_limit_mb=4096 -max_len=8192
+      - name: The picture of the book
+        run: cargo fuzz run join -- -max_total_time=120 -rss_limit_mb=4096 -max_len=8192
 
   bench:
     runs-on: ubuntu-latest

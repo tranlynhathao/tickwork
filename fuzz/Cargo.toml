@@ -22,3 +22,9 @@ name = "mold"
 path = "fuzz_targets/mold.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "join"
+path = "fuzz_targets/join.rs"
+test = false
+doc = false
