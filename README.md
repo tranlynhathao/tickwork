@@ -4,7 +4,7 @@ Exchange data to order book to backtest, and formulaic alphas over a panel of in
 
 ![The demo page: a heat map of the shares waiting to buy and to sell at each price over time, with the strategy's own orders and fills on it.](docs/demo.png)
 
-The demo page replays a generated day, and shows what a typed rule keeps after trading costs, with this engine compiled to WebAssembly, in the browser. It is not published yet; [run it locally](#run-it).
+The demo page replays a generated day, and shows what a typed rule keeps after trading costs, whether it follows every change or trades only where that had paid, with this engine compiled to WebAssembly, in the browser. It is not published yet; [run it locally](#run-it).
 
 ## What it does
 
@@ -12,7 +12,7 @@ The demo page replays a generated day, and shows what a typed rule keeps after t
 - **Takes the feed off the network** as [MoldUDP64](https://www.nasdaqtrader.com/content/technicalsupport/specifications/dataproducts/moldudp64.pdf): two lines, lost, doubled and late packets, and requests for what neither line brought.
 - **Backtests** one instrument against a strategy, repeatable from a seed: feed and order delays, the exact place in the queue (the full feed numbers every order ahead), partial fills, fees, integer accounts.
 - **Computes formulas** such as `-correlation(rank(close), rank(volume), 10)` in a small typed language. All formulas share one graph, so a common part is computed once, and columns run in parallel.
-- **Says how far to believe them.** `tickwork report` writes one HTML page from Parquet, Arrow or CSV: the formulas combined walk-forward, with group neutralisation and the cost of each trade item by item (half the spread, [square-root price impact](https://arxiv.org/abs/1105.1694), borrowing, a limit on the share of a day's volume), the [deflated Sharpe ratio](https://doi.org/10.3905/jpm.2014.40.5.094) over every formula you have tried, and the [probability of backtest overfitting](https://doi.org/10.21314/JCF.2016.322).
+- **Says how far to believe them.** `tickwork report` writes one HTML page from Parquet, Arrow or CSV: the formulas combined walk-forward, with group neutralisation and the cost of each trade item by item (half the spread, [square-root price impact](https://arxiv.org/abs/1105.1694), borrowing, a limit on the share of a day's volume), the [deflated Sharpe ratio](https://doi.org/10.3905/jpm.2014.40.5.094) over every formula you have tried, the same book trading less where trading costs more, and the [probability of backtest overfitting](https://doi.org/10.21314/JCF.2016.322).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/tickwork.dark.svg">
@@ -23,18 +23,21 @@ The demo page replays a generated day, and shows what a typed rule keeps after t
 
 | Check | Result | Repeat it |
 |---|---|---|
-| Book against the plain book, first 200 MiB of a real NASDAQ day | equal after each of 7,145,408 messages, at the touched prices; whole books 8 times ([log](measurements/real-sample/verify.txt)) | `cargo run --release --bin verify -- day.itch` |
+| Book against the plain book, a whole real NASDAQ day (30 January 2019) | equal after each of 368,366,634 messages, at the touched prices; whole books 74 times ([log](measurements/real-sample/day.txt)) | the [`real day`](.github/workflows/real-day.yml) workflow, or `verify day.itch` |
 | Queue under every interleaving, with [loom](https://github.com/tokio-rs/loom) | passes; weakening one `Release` to `Relaxed` is caught | `RUSTFLAGS="--cfg loom" cargo test --release --test spsc_loom` |
 | A day sent over two UDP lines with about 1 packet in 20 lost, 1 in 20 late and 1 in 50 doubled on each | the book from the network equalled the book from the file after each of 500,102 messages | `cargo run --release --bin feed` |
 | Damaged input and packets | no panic, both books still equal, messages in order | `cargo test --release`, `cargo +nightly fuzz run feed`, `… run mold` |
 | No look into the future | cutting the data off changes nothing before the cut, in backtests and formulas | `cargo test --release`, `uv run pytest` |
 | [101 Formulaic Alphas](https://arxiv.org/abs/1601.00991) against pandas | all 101 agree, to within 7.8e-13 relative ([per formula](measurements/runner/paper101.csv)) | `uv run tickwork paper check` |
 | Browser engine against the native one | 2,475,000 formula values identical to the bit; 30 cost accounts to 1e-9; three backtests with the same orders and fills | the `web` job in [CI](.github/workflows/ci.yml) |
+| Trading only where it paid, on data with a known answer | a strong planted effect is still traded and earns; on noise it trades 2% as much as the cost-blind book over 20 seeds, at most 10% | `uv run pytest tests/test_research.py` |
 | Overfitting measure on data with a known answer | about one half among noise, near 0 with one real edge, near 1 when good halves must be paid back | `uv run pytest tests/test_research.py` |
 
 ## Speed
 
 On GitHub's shared runners (4 vCPUs, Linux, threads pinned), with a generated day of 3,000,502 messages and 500 instruments. Runners differ: four runs parsed and kept the books at 8.3, 9.9, 10.8 and 14.9 million messages a second. The table is from one of them, on an Intel Xeon Platinum 8573C (parse alone 62 million, parse and keep the books 9.9 million); raw output in [`measurements/runner`](measurements/runner). Nothing has been measured on a quiet Mac.
+
+**A whole real day**, 368 million messages for 8,713 instruments with 1.7 million orders resting at the most, on the same kind of runner: the messages are read at 69 million a second and read into the books at 3.2 million a second (115 s in all, three runs within 0.3%), and one book holds at most 195 MiB. The day is unpacked while it is read, and the time spent waiting for it is not counted ([log](measurements/real-sample/day.txt)).
 
 | Latency | p50 | p99 | p99.9 |
 |---|---|---|---|
@@ -58,7 +61,16 @@ On GitHub's shared runners (4 vCPUs, Linux, threads pinned), with a generated da
 
 ## Research on made-up bars
 
-The sample bars have a weak reversal planted in them. Combined walk-forward on a book of 1 million dollars, the ten example formulas reach a Sharpe ratio of 0.57 a year before costs (+2.2% a year) and −8.37 after them (−32.1%): half the spread takes 10%, price impact 24%. The 101 formulas of the paper go from 1.26 to −7.72 ([output](measurements/runner/report.txt)). The effect does not pay for its own turnover, and the report is there to show that kind of thing before real money would.
+The sample bars have a weak reversal planted in them. Combined walk-forward on a book of 1 million dollars, the ten example formulas reach a Sharpe ratio of 0.57 a year before costs (+2.2% a year) and −8.37 after them (−32.1%): half the spread takes 10%, price impact 24%. The 101 formulas of the paper go from 1.26 to −7.72.
+
+The report then lets the book leave a stock alone while it is near its target, further off where a trade costs more, and every quarter takes the width, or staying out, that did best on the past year. Over the same days, a year, with the Sharpe ratio ([output](measurements/runner/report.txt)):
+
+| | before costs | after costs | after costs, trading less |
+|---|---|---|---|
+| 10 examples | +4.7% (1.24) | −31.6% (−8.23) | −0.1% (−0.97) |
+| 101 of the paper | +9.5% (1.88) | −37.0% (−7.32) | −0.4% (−0.19) |
+
+It still loses. It loses less because it hardly trades (2% of the book a day for the paper's formulas instead of 94%, next to nothing for the examples): on these bars the effect does not pay for its own turnover.
 
 ## Run it
 
@@ -90,7 +102,7 @@ The formulas of the paper are under WorldQuant's copyright, so they are not in t
 
 - The backtest follows one instrument, and its orders do not move the market: the replayed day goes on as if they had never been there.
 - The network feed is UDP to this machine's addresses: it does not join a multicast group, take a snapshot to start late, or carry over to a new session. ITCH 5.0 only, no other exchange.
-- Daily bars held in memory. The costs are estimates from daily bars with assumed sizes, one spread for every stock; the formulas are weighed before costs; a stock keeps one class.
+- Daily bars held in memory. The costs are estimates from daily bars with assumed sizes, one spread for every stock; the formulas are weighed before costs, and trading less is one width for the whole book, taken from seven; a stock keeps one class.
 - The speed figures include no network card or exchange gateway.
 
 [hftbacktest](https://github.com/nkaz001/hftbacktest) goes much further in modelling latency and queues and can trade live; [Alphalens](https://github.com/stefan-jansen/alphalens-reloaded) has a far richer factor report. tickwork is smaller, and checks each fast part against a plain one.

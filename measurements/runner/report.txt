@@ -1,4 +1,6 @@
 $ tickwork report bars.parquet          # the ten examples, a book of $1 million
-walk-forward Sharpe 0.57 before costs, -8.37 after; probability of backtest overfitting 0%; 13 trials
+walk-forward Sharpe 0.57 before costs, -8.37 after, -0.97 trading less; probability of backtest overfitting 0%; 13 trials
+  over the days the two ways of trading share: return a year +4.7% before costs, -31.6% after, -0.1% trading less
 $ tickwork report bars.parquet --paper  # the 101 formulas of the paper
-walk-forward Sharpe 1.26 before costs, -7.72 after; probability of backtest overfitting 0%; 102 trials
+walk-forward Sharpe 1.26 before costs, -7.72 after, -0.19 trading less; probability of backtest overfitting 0%; 102 trials
+  over the days the two ways of trading share: return a year +9.5% before costs, -37.0% after, -0.4% trading less
