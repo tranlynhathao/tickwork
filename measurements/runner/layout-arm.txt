@@ -1,0 +1,104 @@
+CPU(s): 4
+Model name: Neoverse-N2
+L1d cache: 256 KiB (4 instances)
+L2 cache: 4 MiB (4 instances)
+L3 cache: 128 MiB (1 instance)
+huge pages: always [madvise] never
+== generated day, before, round 1
+read into the book 6.37 s, 3.1 million messages a second
+most memory held 178 MiB
+       20965095357      cycles:u                                                              
+        8347366969      instructions:u                                                        
+         222997378      r0003:u                                                               
+       16520909053      r0024:u                                                               
+== generated day, new layout one message at a time, round 1
+read into the book 6.26 s, 3.2 million messages a second
+most memory held 149 MiB
+       20657365930      cycles:u                                                              
+        7068220982      instructions:u                                                        
+         132723002      r0003:u                                                               
+       17238510923      r0024:u                                                               
+== generated day, new layout reading ahead, round 1
+read into the book 3.39 s, 5.9 million messages a second
+most memory held 149 MiB
+       11011061444      cycles:u                                                              
+        9967980762      instructions:u                                                        
+          78963434      r0003:u                                                               
+        6144653360      r0024:u                                                               
+== generated day, before, round 2
+read into the book 6.79 s, 2.9 million messages a second
+most memory held 177 MiB
+       22331919151      cycles:u                                                              
+        8347366977      instructions:u                                                        
+         223269677      r0003:u                                                               
+       17816021165      r0024:u                                                               
+== generated day, new layout one message at a time, round 2
+read into the book 6.32 s, 3.2 million messages a second
+most memory held 149 MiB
+       20808583983      cycles:u                                                              
+        7068220982      instructions:u                                                        
+         132607384      r0003:u                                                               
+       17388221147      r0024:u                                                               
+== generated day, new layout reading ahead, round 2
+read into the book 3.35 s, 6.0 million messages a second
+most memory held 149 MiB
+       10877402798      cycles:u                                                              
+        9967980762      instructions:u                                                        
+          79156685      r0003:u                                                               
+        6012289443      r0024:u                                                               
+== real day, before, round 1
+read into the book 103.25 s, 3.6 million messages a second
+most memory held 193 MiB
+      344476604828      cycles:u                                                              
+      161491657564      instructions:u                                                        
+        2955547750      r0003:u                                                               
+      254895057604      r0024:u                                                               
+== real day, new layout one message at a time, round 1
+read into the book 98.00 s, 3.8 million messages a second
+most memory held 159 MiB
+      327451943828      cycles:u                                                              
+      135833044266      instructions:u                                                        
+        1557253190      r0003:u                                                               
+      258561411549      r0024:u                                                               
+== real day, new layout reading ahead, round 1
+read into the book 52.19 s, 7.1 million messages a second
+most memory held 159 MiB
+      173731933400      cycles:u                                                              
+      191306782314      instructions:u                                                        
+         838218092      r0003:u                                                               
+       75788197155      r0024:u                                                               
+== real day, before, round 2
+read into the book 102.45 s, 3.6 million messages a second
+most memory held 193 MiB
+      341700903082      cycles:u                                                              
+      161491657900      instructions:u                                                        
+        2959148661      r0003:u                                                               
+      252083804836      r0024:u                                                               
+== real day, new layout one message at a time, round 2
+read into the book 95.94 s, 3.8 million messages a second
+most memory held 159 MiB
+      320599324326      cycles:u                                                              
+      135833044241      instructions:u                                                        
+        1557732035      r0003:u                                                               
+      251681555023      r0024:u                                                               
+== real day, new layout reading ahead, round 2
+read into the book 52.68 s, 7.0 million messages a second
+most memory held 159 MiB
+      175530589956      cycles:u                                                              
+      191306782314      instructions:u                                                        
+         837254940      r0003:u                                                               
+       77786750896      r0024:u                                                               
+== real day, before, huge pages asked for
+read into the book 86.40 s, 4.3 million messages a second
+most memory held 196 MiB
+      289235597319      cycles:u                                                              
+      161491631307      instructions:u                                                        
+        2947813749      r0003:u                                                               
+      204147228040      r0024:u                                                               
+== real day, reading ahead, huge pages asked for
+read into the book 44.51 s, 8.3 million messages a second
+most memory held 164 MiB
+      148570237153      cycles:u                                                              
+      191306844190      instructions:u                                                        
+         871988294      r0003:u                                                               
+       55419405079      r0024:u                                                               

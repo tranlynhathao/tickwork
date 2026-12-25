@@ -1,23 +1,23 @@
 input: generated: seed 1, 500 instruments; 3000502 messages, 95067617 bytes
 threads: threads pinned with sched_setaffinity
-clock step: 19 ns
+clock step: 20 ns
 tick to order: 258168 orders, one trader on each of 500 instruments
 packet to order at 50000 messages/s: 106825 orders, 0 requests, 0 messages held for an earlier one
 packet to order at 100000 messages/s: 106825 orders, 0 requests, 0 messages held for an earlier one
-parse: 62.1 M messages/s best of 7, 61.2 median
-parse and book: 9.9 M messages/s best of 7, 9.7 median
+parse: 85.4 M messages/s best of 7, 84.1 median
+parse and book: 9.6 M messages/s best of 7, 9.0 median
 
 what,messages,p50_ns,p99_ns,p999_ns,max_ns
-one message one thread,3000502,209,463,1679,87857
-queue at 500000 messages/s,3000502,399,3199,14847,1506748
-queue at 2000000 messages/s,3000502,299,7143423,9699327,9915503
-tick to order one thread,134956,235,1679,3999,47514
-tick to order queues at 500000 messages/s,134956,471,8575,425983,1375352
-tick to order queues at 2000000 messages/s,134956,407,9699327,10000855,10000855
-packet due to order sent UDP loopback at 50000 messages/s,59205,13695,21247,27135,87472
-packet read to order sent UDP loopback at 50000 messages/s,59205,9727,17151,21247,74038
-packet due to order sent UDP loopback at 100000 messages/s,59205,14335,23551,39935,100205
-packet read to order sent UDP loopback at 100000 messages/s,59205,10239,14207,19967,93785
+one message one thread,3000502,191,503,695,149626
+queue at 500000 messages/s,3000502,383,4415,1835007,7284907
+queue at 2000000 messages/s,3000502,291,7359,13823,147550
+tick to order one thread,134956,211,463,1935,15343
+tick to order with the risk gate one thread,134956,251,535,2079,41392
+tick to order queues at 500000 messages/s,134956,363,3583,11263,263654
+tick to order queues at 2000000 messages/s,134956,347,696319,1114111,1126560
+packet due to order sent UDP loopback at 50000 messages/s,59205,17919,27135,43519,133606
+packet read to order sent UDP loopback at 50000 messages/s,59205,11903,18175,28671,126851
+packet due to order sent UDP loopback at 100000 messages/s,59205,18943,2818047,5177343,5421906
+packet read to order sent UDP loopback at 100000 messages/s,59205,12287,20479,47615,123486
 CPU(s):                                  4
-Model name:                              INTEL(R) XEON(R) PLATINUM 8573C
-CPU(s) scaling MHz:                      135%
+Model name:                              AMD EPYC 9V74 80-Core Processor
