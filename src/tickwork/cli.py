@@ -54,7 +54,13 @@ def _report(args) -> None:
     formulas = list(named.values()) if named else args.formula or list(EXAMPLES.values())
     settings = reporting.Settings(
         delay=args.delay,
-        cost_bps=args.cost_bps,
+        costs=research.Costs(
+            capital=args.capital,
+            half_spread_bps=args.half_spread_bps,
+            impact=args.impact,
+            borrow_percent=args.borrow,
+            max_share=args.max_share / 100 if args.max_share > 0 else None,
+        ),
         train=args.train,
         test=args.test,
         method=args.method,
@@ -121,7 +127,16 @@ def main() -> None:
     rp.add_argument("formula", nargs="*", help="the project's ten examples if none is given")
     rp.add_argument("--paper", action="store_true", help="the formulas of the paper, from your own copy")
     rp.add_argument("--out", default="report.html")
-    rp.add_argument("--cost-bps", type=float, default=5.0, help="cost of each trade, hundredths of a percent")
+    costs = research.Costs()
+    rp.add_argument("--capital", type=float, default=costs.capital, help="dollars the book holds")
+    rp.add_argument(
+        "--half-spread-bps", type=float, default=costs.half_spread_bps, help="on each trade, 1/100 of 1%%"
+    )
+    rp.add_argument("--impact", type=float, default=costs.impact, help="factor of the square-root law")
+    rp.add_argument("--borrow", type=float, default=costs.borrow_percent, help="%% a year on short positions")
+    rp.add_argument(
+        "--max-share", type=float, default=100 * costs.max_share, help="%% of a usual day; 0 for no limit"
+    )
     rp.add_argument("--train", type=int, default=252, help="days each fit looks back")
     rp.add_argument("--test", type=int, default=63, help="days each fit is used")
     rp.add_argument("--method", choices=list(research.METHODS), default="ic")

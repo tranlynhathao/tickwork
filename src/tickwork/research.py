@@ -2,6 +2,7 @@
 
 import json
 import math
+from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
 from statistics import NormalDist
@@ -134,14 +135,92 @@ def neutralize(signal: np.ndarray, groups: np.ndarray) -> np.ndarray:
     return out
 
 
-def portfolio(w: np.ndarray, close: np.ndarray, delay: int = 1, cost_bps: float = 0.0) -> dict:
-    """Daily returns of holding the weights ``w``, before and after a cost of ``cost_bps`` hundredths
-    of a percent of everything bought or sold."""
-    forward = forward_returns(close, delay)
-    gross = np.sum(w * np.nan_to_num(forward), axis=1)
-    traded = np.abs(np.diff(w, axis=0, prepend=0.0)).sum(axis=1)
-    held = ~np.isnan(forward).all(axis=1)
-    return {"gross": gross[held], "net": (gross - cost_bps * 1e-4 * traded)[held], "traded": traded[held]}
+@dataclass(frozen=True)
+class Costs:
+    """What trading a book costs. The sizes are assumptions, to be replaced by one's own.
+
+    A trade of ``Q`` dollars in a stock that trades ``V`` dollars a day and moves ``sigma`` a day
+    costs half the spread and ``impact * sigma * sqrt(Q / V)`` of ``Q``, the square-root law (Toth et
+    al., "Anomalous price impact and the critical nature of liquidity in financial markets", 2011,
+    eq. 1, which finds the factor of order one). ``max_share`` limits ``Q / V``: what is left over is
+    traded on later days."""
+
+    capital: float = 1e6
+    """Dollars that one unit of weight stands for."""
+    half_spread_bps: float = 5.0
+    impact: float = 1.0
+    borrow_percent: float = 0.5
+    """A year, on the value sold short."""
+    max_share: float | None = 0.05
+    window: int = 20
+    """Days behind the usual traded value and the volatility."""
+
+
+ITEMS = {
+    "limit": "trading limit",
+    "spread": "half the spread",
+    "impact": "price impact",
+    "borrow": "borrowing",
+}
+
+
+def liquidity(
+    close: np.ndarray, volume: np.ndarray, vwap: np.ndarray, window: int = 20
+) -> tuple[np.ndarray, np.ndarray]:
+    """For each day and stock, from that day and those before: the mean value traded in a day, and
+    the standard deviation of the daily return. NaN until there are five of them."""
+    before = np.vstack([np.full((1, close.shape[1]), np.nan), close[:-1]])
+    rolled = pd.DataFrame(volume * vwap).rolling(window, min_periods=5)
+    spread = pd.DataFrame(close / before - 1).rolling(window, min_periods=5)
+    return rolled.mean().to_numpy(), spread.std().to_numpy()
+
+
+def execute(target: np.ndarray, forward: np.ndarray, adv: np.ndarray, sigma: np.ndarray, costs: Costs) -> dict:
+    """Trades towards the weights ``target`` day by day and charges for it. A stock whose traded value
+    or volatility is not known that day is not traded. Every array of the answer has one value per
+    day, as a share of the capital:
+
+    ``ideal`` is the return of the target book, ``gross`` of the book the limit allowed, ``limit``
+    their difference; ``spread``, ``impact`` and ``borrow`` are what was paid, and ``net`` is what is
+    left. ``traded`` is the value traded and ``size`` the value held, long and short together."""
+    known = np.isfinite(adv) & np.isfinite(sigma) & (adv > 0)
+    most = np.full(target.shape, np.inf)
+    if costs.max_share is not None:
+        most = costs.max_share * np.nan_to_num(adv) / costs.capital
+    most = np.where(known, most, 0.0)
+    held = np.zeros(target.shape)
+    now = np.zeros(target.shape[1])
+    for t in range(len(target)):
+        now = now + np.clip(target[t] - now, -most[t], most[t])
+        held[t] = now
+    size = np.abs(np.diff(held, axis=0, prepend=0.0))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        share = np.where(known, size * costs.capital / adv, 0.0)
+    returns = np.nan_to_num(forward)
+    ideal = np.sum(target * returns, axis=1)
+    gross = np.sum(held * returns, axis=1)
+    spread = size.sum(axis=1) * costs.half_spread_bps * 1e-4
+    impact = costs.impact * np.sum(size * np.nan_to_num(sigma) * np.sqrt(share), axis=1)
+    borrow = np.maximum(-held, 0).sum(axis=1) * costs.borrow_percent / 100 / YEAR
+    days = {
+        "ideal": ideal,
+        "gross": gross,
+        "limit": ideal - gross,
+        "spread": spread,
+        "impact": impact,
+        "borrow": borrow,
+        "net": gross - spread - impact - borrow,
+        "traded": size.sum(axis=1),
+        "size": np.abs(held).sum(axis=1),
+    }
+    earned = ~np.isnan(forward).all(axis=1)
+    return {key: value[earned] for key, value in days.items()}
+
+
+def portfolio(w: np.ndarray, panel, costs: Costs, delay: int = 1) -> dict:
+    """:func:`execute` on the bars of a panel."""
+    adv, sigma = liquidity(panel.close, panel.volume, panel.vwap, costs.window)
+    return execute(w, forward_returns(panel.close, delay), adv, sigma, costs)
 
 
 def annual_sharpe(returns: np.ndarray) -> float:

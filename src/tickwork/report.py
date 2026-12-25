@@ -2,7 +2,7 @@
 
 import html
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -10,11 +10,13 @@ import tickwork
 from tickwork import research
 from tickwork.data import Panel
 
+CAPITALS = (1e5, 1e6, 1e7, 1e8)
+
 
 @dataclass(frozen=True)
 class Settings:
     delay: int = 1
-    cost_bps: float = 5.0
+    costs: research.Costs = field(default_factory=research.Costs)
     train: int = 252
     test: int = 63
     method: str = "ic"
@@ -36,29 +38,45 @@ def study(
     neutral = settings.neutralize and panel.groups is not None
     if neutral:
         signals = [research.neutralize(s, panel.groups) for s in signals]
-    close, delay, cost = panel.close, settings.delay, settings.cost_bps
+    close, delay, costs = panel.close, settings.delay, settings.costs
+    forward = research.forward_returns(close, delay)
+    adv, sigma = research.liquidity(close, panel.volume, panel.vwap, costs.window)
     rows, daily = [], []
     for label, formula, signal in zip(names or formulas, formulas, signals, strict=True):
         r = research.report(signal, close, delay)
-        p = research.portfolio(research.weights(signal), close, delay, cost)
+        p = research.execute(research.weights(signal), forward, adv, sigma, costs)
         ledger.add(key, formula, r["sharpe_day"])
         daily.append(p["net"])
         rows.append({"formula": label, **r, "net_sharpe": research.annual_sharpe(p["net"])})
 
-    methods = {}
+    methods, weights = {}, {}
     for method in research.METHODS:
         walked = research.walk_forward(signals, close, method, settings.train, settings.test, delay)
-        p = research.portfolio(walked["weights"], close, delay, cost)
+        weights[method] = walked["weights"]
+        p = research.execute(walked["weights"], forward, adv, sigma, costs)
         # Days before the first fit hold nothing and are left out.
-        gross, net = p["gross"][settings.train :], p["net"][settings.train :]
-        traded = p["traded"][settings.train :]
+        p = {name: values[settings.train :] for name, values in p.items()}
         methods[method] = {
-            "gross": gross,
-            "net": net,
-            "gross_sharpe": research.annual_sharpe(gross),
-            "net_sharpe": research.annual_sharpe(net),
-            "turnover": float(traded.mean() / 2) if len(traded) else math.nan,
+            **p,
+            "gross_sharpe": research.annual_sharpe(p["ideal"]),
+            "net_sharpe": research.annual_sharpe(p["net"]),
+            "turnover": float(p["traded"].mean() / 2),
+            "built": float(p["size"].mean()),
         }
+    # The same weights traded with less money and with more.
+    capacity = []
+    for capital in CAPITALS:
+        sized = replace(costs, capital=capital)
+        p = research.execute(weights[settings.method], forward, adv, sigma, sized)
+        net, size = p["net"][settings.train :], p["size"][settings.train :]
+        capacity.append(
+            {
+                "capital": capital,
+                "return": float(net.mean() * research.YEAR),
+                "sharpe": research.annual_sharpe(net),
+                "built": float(size.mean()),
+            }
+        )
     # The formulas tried on this data before, and the three ways of combining them, are all trials.
     tried = list(ledger.sharpes(key))
     tried += [
@@ -82,6 +100,7 @@ def study(
         "settings": settings,
         "rows": rows,
         "methods": methods,
+        "capacity": capacity,
         "trials": len(tried),
         "overfit": overfit,
     }
@@ -125,6 +144,50 @@ def _curves(lines: list[tuple[str, str, np.ndarray]], first: str, last: str) -> 
     return "".join(parts) + f'<p class="key">{key}</p>'
 
 
+def _money(v: float) -> str:
+    return f"${v / 1e6:g} million" if v >= 1e6 else f"${v:,.0f}"
+
+
+def _yearly(returns: np.ndarray) -> str:
+    return f"{100 * float(np.mean(returns)) * research.YEAR:+.1f}%"
+
+
+def _costs(main: dict, c: research.Costs, capacity: list[dict]) -> str:
+    """Where the return goes, item by item, and what more or less money would have made of it."""
+    widest = max(abs(float(np.mean(main[k]))) for k in ("ideal", "net", *research.ITEMS)) or 1.0
+
+    def row(name: str, values: np.ndarray, kind: str, note: str = "") -> str:
+        width = 100 * abs(float(np.mean(values))) / widest
+        return (
+            f"<tr><td>{name}<br><span class='soft'>{note}</span></td><td>{_yearly(values)}</td>"
+            f"<td class='bar'><i class='{kind}' style='width:{width:.1f}%'></i></td></tr>"
+        )
+
+    notes = {
+        "limit": "not limited"
+        if c.max_share is None
+        else f"no trade above {100 * c.max_share:g}% of the stock's usual day",
+        "spread": f"{c.half_spread_bps:g} basis points on every trade",
+        "impact": f"{c.impact:g} &times; daily volatility &times; &radic;(trade &divide; a usual day's value)",
+        "borrow": f"{c.borrow_percent:g}% a year on what is sold short",
+    }
+    rows = row("Before costs", main["ideal"], "gross")
+    for key, name in research.ITEMS.items():
+        label = name.capitalize() if key != "limit" else "Held back by the trading limit"
+        rows += row(label, -main[key], "other", notes[key])
+    rows += row("<b>Left after all of it</b>", main["net"], "net")
+    sizes = "".join(
+        f"<tr><td>{_money(x['capital'])}{' (above)' if x['capital'] == c.capital else ''}</td>"
+        f"<td>{100 * x['return']:+.1f}%</td><td>{_number(x['sharpe'])}</td><td>{_percent(x['built'])}</td></tr>"
+        for x in capacity
+    )
+    return f"""<h2>Where the return goes</h2>
+<p>A year of the walk-forward book, as shares of its {_money(c.capital)}. The sizes of the charges are assumptions; set your own.</p>
+<div class="wide"><table class="costs">{rows}</table></div>
+<p>The same choices with less money and with more: impact grows with the size of each trade, and the limit leaves more of the book unbuilt.</p>
+<div class="wide"><table><tr><th>Capital</th><th>a year, after all costs</th><th>Sharpe</th><th>book built</th></tr>{sizes}</table></div>"""
+
+
 def _histogram(logits: np.ndarray) -> str:
     width, height, bottom = 900, 180, 22
     edge = max(1.0, float(np.abs(logits).max()))
@@ -162,6 +225,8 @@ i.net{background:var(--a)}i.gross{background:var(--b)}i.other{background:var(--c
 th,td{text-align:right;padding:.35rem .6rem;border-bottom:1px solid var(--line);white-space:nowrap}
 th{color:var(--soft);font-weight:600;font-size:.85rem}th:first-child,td:first-child{text-align:left;padding-left:0}
 td code{white-space:normal;font-size:.85rem}
+table.costs td{white-space:normal}table.costs td.bar{width:45%}td.bar i{display:block;height:.8rem;border-radius:2px}
+@media(max-width:34rem){table.costs td.bar{display:none}}
 """
 
 
@@ -173,7 +238,7 @@ def render(found: dict) -> str:
     lead = (
         f"Combined the way one could have traded them, these {len(found['rows'])} formulas earned a Sharpe ratio of "
         f"<b>{_number(main['gross_sharpe'])}</b> a year before costs and <b>{_number(main['net_sharpe'])}</b> after "
-        f"{_number(s.cost_bps, 1)} basis points on every trade. After {trials} trials, the chance that the figure "
+        f"them: {_yearly(main['ideal'])} a year became {_yearly(main['net'])}. After {trials} trials, the chance that the figure "
         f"after costs is real is <b>{_percent(main['deflated'])}</b>."
     )
     if over:
@@ -184,7 +249,11 @@ def render(found: dict) -> str:
             else f" The formula that looks best on half the days falls in the lower half on the rest in "
             f"<b>{_percent(over['pbo'])}</b> of splits."
         )
-    lines = [("gross", "before costs", main["gross"]), ("net", "after costs", main["net"])]
+    lines = [
+        ("gross", "before costs", main["ideal"]),
+        ("other", "after the trading limit and the spread", main["gross"] - main["spread"]),
+        ("net", "after price impact and borrowing too", main["net"]),
+    ]
     first = f"day {s.train + 1}"
     methods = "".join(
         f"<tr><td>{html.escape(research.METHODS[name])}{' (shown above)' if name == s.method else ''}</td>"
@@ -218,13 +287,16 @@ the best Sharpe ratio after costs on that half is looked up on the other half. I
 happened. A signal of one day is traded {s.delay} day later; long what ranks high, short what ranks low, one unit in all;
 {neutral}.</p>
 {_curves(lines, first, found["to"])}
+{_costs(main, s.costs, found["capacity"])}
+<h2>Three ways to weigh the formulas</h2>
 <div class="wide"><table><tr><th>Formulas weighed</th><th>Sharpe before costs</th><th>after costs</th><th>turnover a day</th><th>real after {trials} trials</th></tr>{methods}</table></div>
 {overfit}
 <h2>Each formula on all the days</h2>
 <p class="soft">On the whole sample, so these flatter: nothing here was chosen without seeing the days it is measured on.</p>
 <div class="wide"><table><tr><th>Formula</th><th>IC</th><th>t</th><th>Sharpe before costs</th><th>after costs</th><th>turnover a day</th><th>real after {trials} trials</th></tr>{rows}</table></div>
 <p class="soft">"Real after N trials" is the deflated Sharpe ratio of Bailey and López de Prado (2014): the probability that the true
-ratio is above zero once the number of formulas tried, the skew and the fat tails are allowed for. Costs are a flat rate;
-market impact, borrowing and capacity are not modelled.</p>
+ratio is above zero once the number of formulas tried, the skew and the fat tails are allowed for. Price impact is the square-root
+law of Tóth et al., "Anomalous price impact and the critical nature of liquidity in financial markets" (2011), eq. 1, charged in full
+on each day's trade. The weights of the formulas are fitted before costs.</p>
 </html>
 """

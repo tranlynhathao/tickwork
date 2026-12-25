@@ -1,4 +1,6 @@
 import itertools
+import math
+import re
 
 import numpy as np
 import pytest
@@ -67,13 +69,56 @@ def test_neutralising_leaves_no_bet_between_groups():
     assert np.isnan(out[3, 1])
 
 
-def test_costs_are_charged_on_what_is_traded():
-    signal = np.array([[1.0, 0.0], [0.0, 1.0]] * 10)
-    close = prices(np.random.default_rng(2).normal(0, 0.01, (20, 2)))
-    p = research.portfolio(research.weights(signal), close, cost_bps=7)
-    # Buying one unit from nothing, then turning the whole book over every day.
-    assert np.allclose(p["traded"], [1.0] + [2.0] * (len(p["traded"]) - 1))
-    assert np.allclose(p["gross"] - p["net"], 7e-4 * p["traded"])
+def test_every_cost_by_hand():
+    """Two stocks that each trade 10 million dollars and move 2% a day, a book of 1 million: the
+    limit of 5% of a day is half a unit of weight."""
+    target = np.array([[0.5, -0.5], [0.5, -0.5], [-0.5, 0.5], [-0.5, 0.5]])
+    forward = np.array([[0.01, -0.01], [0.0, 0.0], [0.02, 0.04], [0.03, 0.01]])
+    adv, sigma = np.full((4, 2), 1e7), np.full((4, 2), 0.02)
+    costs = research.Costs(capital=1e6, half_spread_bps=10, impact=1.0, borrow_percent=2.52, max_share=0.05)
+    out = research.execute(target, forward, adv, sigma, costs)
+    # Built on the first day; on the third the limit lets through only half of the reversal.
+    assert np.allclose(out["traded"], [1.0, 0, 1.0, 1.0])
+    assert np.allclose(out["size"], [1.0, 1.0, 0, 1.0])
+    assert np.allclose(out["spread"], [0.001, 0, 0.001, 0.001])
+    # Each trade is half a unit, 500,000 dollars, a twentieth of a day: 0.5 * 0.02 * sqrt(0.05) twice.
+    charge = 2 * 0.5 * 0.02 * math.sqrt(0.05)
+    assert np.allclose(out["impact"], [charge, 0, charge, charge])
+    assert np.allclose(out["borrow"], [0.00005, 0.00005, 0, 0.00005])  # 2.52% / 252 on half a unit
+    assert np.allclose(out["ideal"], [0.01, 0, 0.01, -0.01])
+    assert np.allclose(out["gross"], [0.01, 0, 0, -0.01])
+    assert np.allclose(out["limit"], [0, 0, 0.01, 0])
+    paid = out["limit"] + out["spread"] + out["impact"] + out["borrow"]
+    assert np.allclose(out["net"], out["ideal"] - paid)
+
+
+def test_impact_grows_with_the_square_root_of_the_money():
+    panel = data.synthetic(seed=4, days=120, names=15)
+    w = research.weights(research.forward_returns(panel.close, 2))
+    one, four = (research.portfolio(w, panel, research.Costs(capital=c, max_share=None)) for c in (1e6, 4e6))
+    assert np.allclose(four["impact"], 2 * one["impact"]) and one["impact"].sum() > 0
+    for same in ("ideal", "spread", "borrow", "gross"):
+        assert np.allclose(one[same], four[same]), same
+
+
+def test_without_charges_the_book_is_the_target():
+    panel = data.synthetic(seed=4, days=120, names=15)
+    w = research.weights(panel.close / np.vstack([panel.close[:1], panel.close[:-1]]))
+    free = research.Costs(half_spread_bps=0, impact=0, borrow_percent=0, max_share=None)
+    out = research.portfolio(w, panel, free)
+    assert np.allclose(out["net"][20:], out["ideal"][20:])
+
+
+def test_liquidity_looks_only_back():
+    days = 60
+    close = 100 * np.cumprod(np.where(np.arange(days) % 2 == 0, 1.01, 0.99))[:, None]
+    volume, vwap = np.full((days, 1), 3000.0), np.full((days, 1), 50.0)
+    adv, sigma = research.liquidity(close, volume, vwap)
+    assert np.isnan(adv[:4]).all() and np.allclose(adv[4:], 150_000)
+    # Ten days of +1% and ten of -1%.
+    assert np.isnan(sigma[:5]).all() and np.allclose(sigma[20:], 0.01 * math.sqrt(20 / 19))
+    short = research.liquidity(close[:31], volume[:31], vwap[:31])
+    assert np.allclose(short[1], sigma[:31], equal_nan=True)
 
 
 def test_walk_forward_weighs_the_formulas_that_work():
@@ -84,8 +129,10 @@ def test_walk_forward_weighs_the_formulas_that_work():
         mean = walked["coefficients"].mean(axis=0)
         assert mean[0] > 0.3 and mean[1] < -0.3 and abs(mean[2]) < 0.15, (method, mean)
     together = research.walk_forward(signals, close, "ic", train=250, test=50)["weights"]
-    alone = [research.portfolio(research.weights(s), close)["gross"][250:] for s in signals]
-    combined = research.annual_sharpe(research.portfolio(together, close)["gross"][250:])
+    forward = research.forward_returns(close)
+    earned = lambda w: np.sum(w * np.nan_to_num(forward), axis=1)[250:-2]  # noqa: E731
+    alone = [earned(research.weights(s)) for s in signals]
+    combined = research.annual_sharpe(earned(together))
     assert combined > max(research.annual_sharpe(r) for r in alone)
 
 
@@ -162,7 +209,8 @@ def test_the_report_command_writes_a_page(tmp_path, monkeypatch, capsys):
     page = out.read_text()
     assert "13 trials" in capsys.readouterr().out
     assert "probability of backtest overfitting" in page and "group mean taken out" in page
-    assert page.count("<svg") == 2 and "nan" not in page.lower()
+    assert page.count("<svg") == 2 and not re.search(r"\bnan\b", page.lower())
+    assert all(x in page for x in ("Where the return goes", "Price impact", "Borrowing", "$100 million"))
 
 
 def test_a_report_by_name_does_not_print_the_formulas(tmp_path):
