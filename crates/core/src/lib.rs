@@ -2,11 +2,13 @@
 
 pub mod backtest;
 pub mod book;
+pub mod desk;
 pub mod hist;
 pub mod itch;
 pub mod live;
 pub mod mold;
 pub mod refbook;
+pub mod risk;
 pub mod spsc;
 pub mod synth;
 #[cfg(not(target_arch = "wasm32"))]
