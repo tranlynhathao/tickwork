@@ -4,8 +4,6 @@
 name: profile
 
 on:
-  push:
-    branches: [r1-slow]
   workflow_dispatch:
 
 permissions:
