@@ -11,6 +11,7 @@
 mod eval;
 mod parse;
 mod plan;
+pub mod score;
 
 pub use eval::{Inputs, evaluate};
 pub use plan::{Error, Plan};

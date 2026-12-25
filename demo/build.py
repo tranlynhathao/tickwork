@@ -1,60 +1,53 @@
-"""Makes the two files the page reads: ``uv run python demo/build.py``."""
+"""Builds what the page loads: ``uv run python demo/build.py``, then serve this folder.
+
+Needs the WebAssembly target once: ``rustup target add wasm32-unknown-unknown``.
+"""
 
 import json
-import math
+import shutil
+import struct
+import subprocess
 from pathlib import Path
 
 import numpy as np
 
-import tickwork
-from tickwork import data, research
-from tickwork.examples import EXAMPLES
+from tickwork import data
 
-HERE = Path(__file__).parent / "data"
-
-
-def number(x: float, places: int = 4):
-    return round(float(x), places) if math.isfinite(x) else None
-
-
-def day() -> None:
-    """One generated instrument, a market maker at the best price, and the state every few
-    messages."""
-    every, frames = 4, 1500
-    raw = tickwork.generate(seed=11, instruments=1, messages=every * frames)
-    run = tickwork.backtest(raw, strategy="maker", seed=1, size=200, limit=600, every=every, frames=frames)
-    out = {"every": every, "frames": run["frames"], "fills": run["fills"], "orders": run["orders"]}
-    (HERE / "day.json").write_text(json.dumps(out, separators=(",", ":")))
-    print(f"day: {len(run['frames'])} frames, {len(run['fills'])} fills, digest {run['digest']}")
+HERE = Path(__file__).parent
+OUT = HERE / "data"
+ROOT = HERE.parent
+MISSING = np.iinfo(np.int32).min
+# Integer units of open, high, low, close (cents), volume (hundreds) and vwap (hundredths of a cent),
+# and how crates/wasm reads them back.
+UNITS = [(100, False), (100, False), (100, False), (100, False), (100, True), (10_000, False)]
 
 
-def formulas() -> None:
-    panel = data.synthetic(seed=1, days=750, names=100)
-    plan = tickwork.Plan(list(EXAMPLES.values()))
-    reports = [research.report(s, panel.close) for s in plan.evaluate(panel.fields())]
-    tried = np.array([r["sharpe_day"] for r in reports])
-    rows = []
-    for (name, formula), r in zip(EXAMPLES.items(), reports, strict=True):
-        total = np.cumsum(r["returns"])
-        rows.append(
-            {
-                "name": name,
-                "formula": formula,
-                "ic": number(r["ic"]),
-                "ic_t": number(r["ic_t"], 1),
-                "sharpe": number(r["sharpe_day"] * math.sqrt(research.YEAR), 2),
-                "turnover": number(r["turnover"], 2),
-                "deflated": number(research.deflated_sharpe(r["returns"], tried), 3),
-                "decay": {h: number(v) for h, v in r["decay"].items()},
-                "curve": [number(v) for v in total[::3]],
-            }
-        )
-    out = {"days": 750, "names": 100, "written": plan.written, "computed": plan.nodes, "rows": rows}
-    (HERE / "formulas.json").write_text(json.dumps(out, separators=(",", ":")))
-    print(f"formulas: {len(rows)}")
+def panel() -> None:
+    """The bars of ``tickwork sample``, as integers that give back the same doubles."""
+    bars = data.synthetic(seed=1, days=750, names=100)
+    parts = [b"TWP1", struct.pack("<II", *bars.close.shape)]
+    for values, (unit, coarse) in zip(bars.fields(), UNITS, strict=True):
+        scaled = np.rint(values / unit if coarse else values * unit)
+        back = scaled * unit if coarse else scaled / unit
+        if not np.array_equal(back, values, equal_nan=True):
+            raise ValueError("a bar does not survive being written as integers")
+        parts.append(np.where(np.isnan(scaled), MISSING, scaled).astype("<i4").tobytes())
+    (OUT / "panel.bin").write_bytes(b"".join(parts))
+
+
+def wasm() -> None:
+    build = ["cargo", "build", "--release", "-p", "tickwork-wasm", "--target", "wasm32-unknown-unknown"]
+    subprocess.run([*build, "--message-format=short"], cwd=ROOT, check=True)
+    about = subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--format-version=1"], cwd=ROOT, check=True, capture_output=True
+    )
+    target = Path(json.loads(about.stdout)["target_directory"])
+    shutil.copy(target / "wasm32-unknown-unknown" / "release" / "tickwork_wasm.wasm", OUT / "tickwork.wasm")
 
 
 if __name__ == "__main__":
-    HERE.mkdir(exist_ok=True)
-    day()
-    formulas()
+    OUT.mkdir(exist_ok=True)
+    panel()
+    wasm()
+    for made in sorted(OUT.iterdir()):
+        print(f"{made.relative_to(ROOT)}: {made.stat().st_size:,} bytes")

@@ -247,16 +247,16 @@ fn apply(node: &Node, args: &[Value], days: usize, len: usize) -> Value {
         Op::Neg => one(|a| -a),
         Op::Not => one(|a| if a.is_nan() { a } else { f64::from(u8::from(a == 0.0)) }),
         Op::Abs => one(f64::abs),
-        Op::Log => one(f64::ln),
+        Op::Log => one(libm::log),
         Op::Sign => one(sign),
         Op::Add => two(|a, b| a + b),
         Op::Sub => two(|a, b| a - b),
         Op::Mul => two(|a, b| a * b),
         Op::Div => two(|a, b| a / b),
         // IEEE says 1 for `NaN^0` and `1^NaN`; here a missing input stays missing.
-        Op::Pow => two(|a, b| if a.is_nan() || b.is_nan() { f64::NAN } else { a.powf(b) }),
+        Op::Pow => two(|a, b| if a.is_nan() || b.is_nan() { f64::NAN } else { libm::pow(a, b) }),
         Op::SignedPower => {
-            two(|a, b| if a.is_nan() || b.is_nan() { f64::NAN } else { sign(a) * a.abs().powf(b) })
+            two(|a, b| if a.is_nan() || b.is_nan() { f64::NAN } else { sign(a) * libm::pow(a.abs(), b) })
         }
         Op::Min => two(lower),
         Op::Max => two(higher),

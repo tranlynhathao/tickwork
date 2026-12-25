@@ -68,6 +68,26 @@ jobs:
       - run: uv run ruff check .
       - run: uv run pytest -q
 
+  # The page's engine is the same code built for the browser; it has to give the same numbers.
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal -t wasm32-unknown-unknown && rustup default stable
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: Swatinem/rust-cache@v2
+      - run: uv sync
+      - run: uv run python demo/build.py
+      - name: The browser's engine against the native one
+        run: |
+          mkdir -p parity
+          uv run python tests/wasm_expected.py parity
+          node tests/wasm_parity.mjs parity
+      - uses: actions/upload-artifact@v7
+        with:
+          name: demo
+          path: demo
+
   # Downloads '101 Formulaic Alphas' from arXiv and compares each formula that needs only price and
   # volume with pandas. The formulas are not kept.
   paper:

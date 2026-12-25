@@ -1,0 +1,334 @@
+//! The engine for a web page: a day replayed against a strategy, and formulas scored on a panel.
+//!
+//! The interface is plain C, so that no generated glue is needed (`demo/engine.js` calls it). A
+//! request is bytes written into memory from [`tw_alloc`]; an answer is a length in four bytes,
+//! little-endian, followed by that many bytes, and is given back with [`tw_release`].
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use tickwork_alpha::score;
+use tickwork_core::backtest::{Config, Imbalance, Maker, Sim};
+use tickwork_core::book::Book;
+use tickwork_core::itch::{self, Side};
+use tickwork_core::synth::{self, TICK};
+
+struct Panel {
+    days: usize,
+    names: usize,
+    fields: [Vec<f64>; 6],
+}
+
+#[derive(Default)]
+struct State {
+    day: Vec<u8>,
+    panel: Option<Panel>,
+    /// The daily Sharpe ratio of every formula scored since the panel was loaded.
+    tried: HashMap<String, f64>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::default();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tw_alloc(len: usize) -> *mut u8 {
+    Box::into_raw(vec![0u8; len].into_boxed_slice()) as *mut u8
+}
+
+/// # Safety
+/// `ptr` and `len` are those of an earlier [`tw_alloc`], not yet released.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tw_release(ptr: *mut u8, len: usize) {
+    // SAFETY: the caller's contract.
+    drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)) });
+}
+
+fn answer(bytes: &[u8]) -> *mut u8 {
+    let mut out = Vec::with_capacity(4 + bytes.len());
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+    Box::into_raw(out.into_boxed_slice()) as *mut u8
+}
+
+/// # Safety
+/// `ptr` points at `len` bytes that live as long as the slice.
+unsafe fn request<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    // SAFETY: the caller's contract.
+    unsafe { std::slice::from_raw_parts(ptr, len) }
+}
+
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c < ' ' => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn failed(message: &str) -> *mut u8 {
+    answer(format!("{{\"error\":{}}}", quoted(message)).as_bytes())
+}
+
+fn number(v: f64) -> String {
+    if v.is_finite() { v.to_string() } else { "null".into() }
+}
+
+fn list<T>(items: impl IntoIterator<Item = T>, show: impl Fn(T) -> String) -> String {
+    format!("[{}]", items.into_iter().map(show).collect::<Vec<_>>().join(","))
+}
+
+/// The panel file of `demo/build.py`: `TWP1`, days and names, then open, high, low, close, volume
+/// and vwap as integers, `i32::MIN` standing for a missing value.
+fn read_panel(bytes: &[u8]) -> Option<Panel> {
+    let mut words = bytes.strip_prefix(b"TWP1")?.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]);
+    let days = u32::from_le_bytes(words.next()?) as usize;
+    let names = u32::from_le_bytes(words.next()?) as usize;
+    let cells = days.checked_mul(names).filter(|&n| n > 0 && n <= bytes.len() / 24)?;
+    // Prices are in cents, volume in hundreds of shares and vwap in hundredths of a cent.
+    let scale: [fn(f64) -> f64; 6] =
+        [|v| v / 100.0, |v| v / 100.0, |v| v / 100.0, |v| v / 100.0, |v| v * 100.0, |v| v / 10_000.0];
+    let mut field = |f: fn(f64) -> f64| {
+        let values: Vec<f64> = words
+            .by_ref()
+            .take(cells)
+            .map(i32::from_le_bytes)
+            .map(|v| if v == i32::MIN { f64::NAN } else { f(f64::from(v)) })
+            .collect();
+        (values.len() == cells).then_some(values)
+    };
+    let [a, b, c, d, e, f] = scale.map(&mut field);
+    Some(Panel { days, names, fields: [a?, b?, c?, d?, e?, f?] })
+}
+
+/// Loads a panel and forgets the formulas tried before.
+///
+/// # Safety
+/// As [`request`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tw_panel(ptr: *const u8, len: usize) -> *mut u8 {
+    // SAFETY: the caller's contract.
+    let Some(panel) = read_panel(unsafe { request(ptr, len) }) else { return failed("not a panel file") };
+    let out = format!("{{\"days\":{},\"names\":{}}}", panel.days, panel.names);
+    STATE.with_borrow_mut(|s| {
+        s.panel = Some(panel);
+        s.tried.clear();
+    });
+    answer(out.as_bytes())
+}
+
+type Signals = (tickwork_alpha::Plan, Vec<Vec<f64>>);
+
+fn evaluate(panel: &Panel, text: &[u8]) -> Result<(Vec<String>, Signals), String> {
+    let text = std::str::from_utf8(text).map_err(|_| "formulas must be UTF-8")?;
+    let formulas: Vec<String> = text.lines().filter(|l| !l.trim().is_empty()).map(String::from).collect();
+    let plan = tickwork_alpha::Plan::compile(&formulas).map_err(|e| e.0)?;
+    let inputs = tickwork_alpha::Inputs {
+        days: panel.days,
+        names: panel.names,
+        fields: std::array::from_fn(|i| panel.fields[i].as_slice()),
+    };
+    let signals = tickwork_alpha::evaluate(&plan, &inputs).map_err(|e| e.0)?;
+    Ok((formulas, (plan, signals)))
+}
+
+/// The values of each formula, one per line of the request, as `f64` little-endian. Empty if a
+/// formula is wrong.
+///
+/// # Safety
+/// As [`request`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tw_signals(ptr: *const u8, len: usize) -> *mut u8 {
+    // SAFETY: the caller's contract.
+    let text = unsafe { request(ptr, len) };
+    STATE.with_borrow(|s| match s.panel.as_ref().map(|p| evaluate(p, text)) {
+        Some(Ok((_, (_, signals)))) => {
+            answer(&signals.iter().flatten().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())
+        }
+        _ => answer(&[]),
+    })
+}
+
+/// Scores each formula, one per line of the request, and counts it among those tried.
+///
+/// # Safety
+/// As [`request`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tw_score(ptr: *const u8, len: usize) -> *mut u8 {
+    // SAFETY: the caller's contract.
+    let text = unsafe { request(ptr, len) };
+    STATE.with_borrow_mut(|state| {
+        let Some(panel) = state.panel.as_ref() else { return failed("no panel loaded") };
+        let (formulas, (plan, signals)) = match evaluate(panel, text) {
+            Ok(done) => done,
+            Err(e) => return failed(&e),
+        };
+        let close = &panel.fields[3];
+        let reports: Vec<score::Report> =
+            signals.iter().map(|s| score::report(s, close, panel.names, 1)).collect();
+        for (formula, r) in formulas.iter().zip(&reports) {
+            let key = formula.split_whitespace().collect::<String>().to_lowercase();
+            if r.sharpe_day.is_finite() {
+                state.tried.entry(key).or_insert(r.sharpe_day);
+            }
+        }
+        let mut tried: Vec<f64> = state.tried.values().copied().collect();
+        tried.sort_by(f64::total_cmp);
+        let rows = list(&reports, |r| {
+            let mut total = 0.0;
+            let curve = r.returns.iter().map(|v| {
+                total += v;
+                total
+            });
+            format!(
+                "{{\"ic\":{},\"ic_t\":{},\"sharpe_day\":{},\"turnover\":{},\"deflated\":{},\"decay\":{},\"curve\":{}}}",
+                number(r.ic),
+                number(r.ic_t),
+                number(r.sharpe_day),
+                number(r.turnover),
+                number(score::deflated_sharpe(&r.returns, &tried)),
+                list(r.decay, number),
+                list(curve.collect::<Vec<_>>(), number),
+            )
+        });
+        let out = format!(
+            "{{\"written\":{},\"computed\":{},\"tried\":{},\"reports\":{rows}}}",
+            plan.written,
+            plan.nodes.len(),
+            tried.len()
+        );
+        answer(out.as_bytes())
+    })
+}
+
+/// Makes the day that [`tw_replay`] replays: one instrument, `messages` book messages, `gap_us`
+/// microseconds apart on average.
+#[unsafe(no_mangle)]
+pub extern "C" fn tw_day(seed: u32, messages: u32, gap_us: u32) {
+    let day = synth::Day {
+        seed: u64::from(seed),
+        instruments: 1,
+        messages: messages as usize,
+        gap_ns: u64::from(gap_us) * 1_000,
+    };
+    STATE.with_borrow_mut(|s| s.day = synth::generate(day));
+}
+
+/// The book and the strategy's orders after one message.
+struct Column {
+    time: u64,
+    /// Price and shares; bids positive, asks negative.
+    levels: Vec<(u32, i64)>,
+    best: (u32, u32),
+    /// Side, price, shares left and shares ahead.
+    resting: Vec<(i8, u32, u32, u64)>,
+    position: i64,
+    cash: i64,
+    fills: usize,
+}
+
+fn column(time: u64, sim: &Sim) -> Column {
+    let side = |book: &Book, side: Side, sign: i64| {
+        book.levels(1, side).map(|l| (l.price, sign * l.shares as i64)).collect::<Vec<_>>()
+    };
+    let mut levels = side(&sim.book, Side::Buy, 1);
+    levels.extend(side(&sim.book, Side::Sell, -1));
+    let best = |s| sim.book.best(1, s).map_or(0, |l| l.price);
+    let resting = sim
+        .resting
+        .iter()
+        .map(|r| (if r.side == Side::Buy { 1 } else { -1 }, r.price, r.shares, r.shares_ahead()));
+    Column {
+        time,
+        levels,
+        best: (best(Side::Buy), best(Side::Sell)),
+        resting: resting.collect(),
+        position: sim.report.account.position,
+        cash: sim.report.account.cash,
+        fills: sim.report.fills.len(),
+    }
+}
+
+/// Replays the day against a strategy (0: quote both sides; 1: take when one side is three times the
+/// other) and keeps at most about `columns` states, evenly spaced in messages.
+#[unsafe(no_mangle)]
+pub extern "C" fn tw_replay(
+    strategy: u32,
+    size: u32,
+    limit: u32,
+    back: u32,
+    feed_us: u32,
+    order_us: u32,
+    columns: u32,
+) -> *mut u8 {
+    STATE.with_borrow(|state| {
+        if state.day.is_empty() {
+            return failed("no day made");
+        }
+        let config = Config {
+            feed_ns: u64::from(feed_us) * 1_000,
+            order_ns: u64::from(order_us) * 1_000,
+            ..Config::default()
+        };
+        let messages = || itch::messages(&state.day).filter_map(Result::ok);
+        let total = messages().filter(|m| m.header.locate == 1).count();
+        let every = total.div_ceil(columns.max(1) as usize).max(1);
+        let (mut kept, mut count) = (Vec::new(), 0);
+        let watch = |time: u64, sim: &Sim| {
+            count += 1;
+            if count % every == 0 {
+                kept.push(column(time, sim));
+            }
+        };
+        let mut sim = Sim::new(config);
+        match strategy {
+            0 => sim.run(messages(), &mut Maker::new(size, i64::from(limit), back), watch),
+            _ => sim.run(messages(), &mut Imbalance::new(size, i64::from(limit), 3), watch),
+        }
+        let prices = || kept.iter().flat_map(|c| c.levels.iter().map(|l| l.0));
+        let (low, high) = (prices().min().unwrap_or(0), prices().max().unwrap_or(0));
+        let rows = ((high - low) / TICK + 1) as usize;
+        // Signed shares by column and then by price, lowest first.
+        let mut grid = vec![0i64; kept.len() * rows];
+        for (x, c) in kept.iter().enumerate() {
+            for &(price, shares) in &c.levels {
+                grid[x * rows + ((price - low) / TICK) as usize] = shares;
+            }
+        }
+        let report = &sim.report;
+        let resting = kept.iter().enumerate().flat_map(|(x, c)| c.resting.iter().map(move |r| (x, r)));
+        let out = format!(
+            "{{\"tick\":{TICK},\"low\":{low},\"rows\":{rows},\"grid\":{},\"time\":{},\"bid\":{},\"ask\":{},\
+             \"position\":{},\"cash\":{},\"done\":{},\"resting\":{},\"fills\":{},\"orders\":{},\"fees\":{},\
+             \"value\":{},\"digest\":\"{:016x}\"}}",
+            list(&grid, i64::to_string),
+            list(&kept, |c| c.time.to_string()),
+            list(&kept, |c| c.best.0.to_string()),
+            list(&kept, |c| c.best.1.to_string()),
+            list(&kept, |c| c.position.to_string()),
+            list(&kept, |c| c.cash.to_string()),
+            list(&kept, |c| c.fills.to_string()),
+            list(resting, |(x, r)| format!("[{x},{},{},{},{}]", r.0, r.1, r.2, r.3)),
+            list(&report.fills, |f| format!(
+                "[{},{},{},{},{}]",
+                f.time,
+                if f.side == Side::Buy { 1 } else { -1 },
+                f.price,
+                f.shares,
+                u8::from(f.passive)
+            )),
+            report.orders.len(),
+            report.account.fees,
+            report.value(),
+            report.digest(),
+        );
+        answer(out.as_bytes())
+    })
+}
