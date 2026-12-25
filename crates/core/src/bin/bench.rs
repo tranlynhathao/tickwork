@@ -1,16 +1,21 @@
-//! Speed of the feed and the book.
+//! Speed of the feed and the book, and of the path from a message to an order.
 //!
 //! `bench [--file FILE] [--out DIR] [--rates 500000,2000000]`
 //!
 //! Without a file it uses a generated day, the same on every machine. Latency through the queue is
 //! counted from the moment a message was due to arrive, so that a stall shows in every message it
 //! delays and not only in the one that caused it.
+//!
+//! "Tick to order" is timed only for messages that lead to an order: with one thread, from the
+//! frame in hand to the last of its orders encoded; through the queues, from the moment the message
+//! was due to the last of its orders put on the outgoing queue.
 
 use std::fmt::Write as _;
 use std::time::Instant;
 use tickwork_core::book::Book;
 use tickwork_core::hist::Histogram;
 use tickwork_core::itch::{self, Frames};
+use tickwork_core::live::{Trader, Wire};
 use tickwork_core::{spsc, synth};
 
 /// macOS does not let a thread be tied to a core on Apple silicon; the highest quality-of-service
@@ -54,7 +59,7 @@ fn best_and_median(mut run: impl FnMut() -> u64) -> (f64, f64) {
 
 fn row(name: &str, h: &Histogram) -> String {
     let q = |q| h.quantile(q);
-    format!("{name},{},{},{},{},{}", h.total, q(0.5), q(0.99), q(0.999), h.max)
+    format!("{},{},{},{},{},{}", name.replace(',', ""), h.total, q(0.5), q(0.99), q(0.999), h.max)
 }
 
 /// Replays at `rate` messages a second: one thread splits frames, the other keeps the book.
@@ -93,6 +98,68 @@ fn through_queue(data: &[u8], rate: u64) -> Histogram {
                 None => std::hint::spin_loop(),
             }
         }
+    })
+}
+
+/// Messages in on one queue, orders out on another, and the trader on the thread between them.
+fn tick_to_order(data: &[u8], instruments: u16, rate: u64) -> (Histogram, u64) {
+    let (mut tx, mut rx) = spsc::channel::<(&[u8], u64)>(1 << 14);
+    let (mut out, mut wire) = spsc::channel::<Wire>(1 << 14);
+    let start = Instant::now();
+    let now = move || start.elapsed().as_nanos() as u64;
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            pin(0);
+            for (i, frame) in Frames::new(data).filter_map(Result::ok).enumerate() {
+                let due = 1_000_000 + i as u64 * 1_000_000_000 / rate;
+                while now() < due {
+                    std::hint::spin_loop();
+                }
+                let mut item = (frame, due);
+                while let Err(back) = tx.push(item) {
+                    item = back;
+                    std::hint::spin_loop();
+                }
+            }
+        });
+        // Stands in for the network card: takes the orders off the queue.
+        s.spawn(move || {
+            pin(2);
+            loop {
+                let closed = wire.is_closed();
+                match wire.pop() {
+                    Some(order) => {
+                        std::hint::black_box(order);
+                    }
+                    None if closed => break,
+                    None => std::hint::spin_loop(),
+                }
+            }
+        });
+        pin(1);
+        let mut trader = Trader::new(instruments, 100);
+        let (mut h, mut orders) = (Histogram::default(), 0);
+        loop {
+            let closed = rx.is_closed();
+            match rx.pop() {
+                Some((frame, due)) => {
+                    let sent = trader.on_frame(frame, |mut order| {
+                        while let Err(back) = out.push(order) {
+                            order = back;
+                            std::hint::spin_loop();
+                        }
+                    });
+                    if sent > 0 {
+                        h.record(now().saturating_sub(due));
+                        orders += sent as u64;
+                    }
+                }
+                None if closed => break,
+                None => std::hint::spin_loop(),
+            }
+        }
+        drop(out);
+        (h, orders)
     })
 }
 
@@ -147,15 +214,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         one.record(t.elapsed().as_nanos() as u64);
     }
 
+    // Stock locates run from 1 in a day file; the generated day has 500.
+    let instruments =
+        itch::messages(&data).filter_map(Result::ok).map(|m| m.header.locate).max().unwrap_or(0);
+    let mut trader = Trader::new(instruments, 100);
+    let (mut alone, mut orders) = (Histogram::default(), 0);
+    for frame in Frames::new(&data).filter_map(Result::ok) {
+        let t = Instant::now();
+        let sent = trader.on_frame(frame, |order| {
+            std::hint::black_box(order);
+        });
+        if sent > 0 {
+            alone.record(t.elapsed().as_nanos() as u64);
+            orders += sent as u64;
+        }
+    }
+
     let mut queued = Vec::new();
     for &rate in &rates {
         queued.push((format!("queue at {rate} messages/s"), through_queue(&data, rate)));
+    }
+    queued.push(("tick to order, one thread".to_string(), alone));
+    for &rate in &rates {
+        let (h, _) = tick_to_order(&data, instruments, rate);
+        queued.push((format!("tick to order, queues at {rate} messages/s"), h));
     }
 
     let mut report = String::new();
     writeln!(report, "input: {source}; {count} messages, {} bytes", data.len())?;
     writeln!(report, "threads: {pinning}")?;
     writeln!(report, "clock step: {step} ns")?;
+    writeln!(report, "tick to order: {orders} orders, one trader on each of {instruments} instruments")?;
     for (name, (best, median)) in [("parse", parse), ("parse and book", update)] {
         let per_s = |s: f64| count as f64 / s / 1e6;
         writeln!(report, "{name}: {:.1} M messages/s best of 7, {:.1} median", per_s(best), per_s(median))?;
@@ -164,11 +253,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     writeln!(report, "{}", row("one message, one thread", &one))?;
     let mut csv = String::from("what,up_to_ns,messages\n");
     for (name, h) in std::iter::once(("one message, one thread".to_string(), one)).chain(queued) {
-        if name.starts_with("queue") {
+        if name != "one message, one thread" {
             writeln!(report, "{}", row(&name, &h))?;
         }
         for (ns, n) in h.buckets() {
-            writeln!(csv, "{name},{ns},{n}")?;
+            writeln!(csv, "{},{ns},{n}", name.replace(',', ""))?;
         }
     }
     print!("{report}");

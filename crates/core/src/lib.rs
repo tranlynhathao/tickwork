@@ -4,6 +4,7 @@ pub mod backtest;
 pub mod book;
 pub mod hist;
 pub mod itch;
+pub mod live;
 pub mod refbook;
 pub mod spsc;
 pub mod synth;

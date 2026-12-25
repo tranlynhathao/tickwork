@@ -82,7 +82,7 @@ pub enum Event {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Command {
+pub enum Command {
     Submit { order: u64, side: Side, price: Price, shares: u32 },
     Cancel(u64),
 }
@@ -104,6 +104,11 @@ impl Gateway {
 
     pub fn cancel(&mut self, order: u64) {
         self.out.push(Command::Cancel(order));
+    }
+
+    /// Takes what has been asked for, in order, for a caller that sends it itself.
+    pub fn drain(&mut self) -> std::vec::Drain<'_, Command> {
+        self.out.drain(..)
     }
 }
 
