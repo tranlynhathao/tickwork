@@ -14,6 +14,8 @@ permissions:
 env:
   FILE: 01302019.NASDAQ_ITCH50.gz
   CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+  # Fixed addresses, so that a sampled address names a line.
+  RUSTFLAGS: -C relocation-model=static
 
 jobs:
   profile:
@@ -35,29 +37,31 @@ jobs:
       - name: Download the day
         run: |
           curl -sS --fail --retry 3 -o "$RUNNER_TEMP/day.gz" "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/$FILE"
-      - name: Shape of the day
-        run: |
-          echo '$ gunzip -c day.gz | verify - --shape' | tee -a profile.txt
-          gunzip -c "$RUNNER_TEMP/day.gz" | target/release/verify - --shape | tee -a profile.txt
       - name: Counters while messages go into the book
         run: |
           mkfifo ctl ack
           export PERF_CTL=ctl PERF_ACK=ack
-          events=cycles:u,instructions:u,l1d_cache_refill:u,l2d_cache_refill:u,ll_cache_miss_rd:u,dtlb_walk:u
-          echo "\$ gunzip -c day.gz | perf stat -e $events -- verify - --speed" | tee -a profile.txt
-          gunzip -c "$RUNNER_TEMP/day.gz" \
-            | perf stat -D -1 --control fifo:ctl,ack -e "$events" -o stat.txt -- target/release/verify - --speed \
-            | tee -a profile.txt
-          cat stat.txt | tee -a profile.txt
-      - name: Lines the cycles and the misses fall on
+          # Raw Neoverse N2 event numbers, five at a time: there are six counters.
+          for events in cycles:u,instructions:u,r0003:u,r0017:u,r0037:u,r0024:u cycles:u,r4005:u,r0005:u,r002d:u,r0034:u; do
+            echo "\$ gunzip -c day.gz | perf stat -e $events -- verify - --speed" | tee -a profile.txt
+            gunzip -c "$RUNNER_TEMP/day.gz" \
+              | perf stat -D -1 --control fifo:ctl,ack -e "$events" -o stat.txt -- target/release/verify - --speed \
+              | grep -E '^(read|most)' | tee -a profile.txt
+            grep -E 'cycles|instructions|r0|r4|elapsed' stat.txt | tee -a profile.txt
+          done
+      - name: Lines the cycles fall on, with what was inlined into them
         run: |
           export PERF_CTL=ctl PERF_ACK=ack
-          for event in cycles:u ll_cache_miss_rd:u; do
-            gunzip -c "$RUNNER_TEMP/day.gz" \
-              | perf record -D -1 --control fifo:ctl,ack -e "$event" -o perf.data -- target/release/verify - --speed >/dev/null
-            echo "== $event by source line" | tee -a profile.txt
-            perf report -i perf.data --sort srcline --stdio 2>/dev/null | grep -v '^#' | grep . | head -40 | tee -a profile.txt
-          done
+          gunzip -c "$RUNNER_TEMP/day.gz" \
+            | perf record -D -1 --control fifo:ctl,ack -F 1000 -e cycles:u -o perf.data -- target/release/verify - --speed >/dev/null
+          perf script -i perf.data -F ip | tr -d ' ' > ips.txt
+          total=$(wc -l < ips.txt)
+          echo "== $total samples of cycles; the addresses with the most" | tee -a profile.txt
+          sort ips.txt | uniq -c | sort -rn > counted.txt
+          sed -n 1,30p counted.txt | while read -r count ip; do
+            echo "-- $(( 1000 * count / total )) per thousand at $ip"
+            addr2line -i -f -C -p -e target/release/verify "$ip" | sed -E 's#/home/runner/work/tickwork/tickwork/##; s#/rustc/[0-9a-f]+/##; s#/home/runner/.cargo/registry/src/[^/]+/##'
+          done | tee -a profile.txt
       - uses: actions/upload-artifact@v7
         if: always()
         with:
