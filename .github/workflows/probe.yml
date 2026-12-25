@@ -1,0 +1,26 @@
+# What a hosted runner lets one measure. Removed once known.
+name: probe
+
+on:
+  push:
+    branches: [r1-slow]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: |
+          uname -r
+          sudo apt-get update -qq && sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" >/dev/null || true
+          sudo sysctl -w kernel.perf_event_paranoid=-1
+          perf --version || true
+          perf stat -e task-clock,page-faults,cycles,instructions,cache-references,cache-misses,LLC-loads,LLC-load-misses,dTLB-load-misses -- sha256sum /usr/bin/bash || true
+          lscpu | grep -E '^(Model name|CPU\(s\)|L1d|L2|L3)'
+          cat /sys/kernel/mm/transparent_hugepage/enabled
