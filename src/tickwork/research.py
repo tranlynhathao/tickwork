@@ -175,14 +175,35 @@ def liquidity(
     return rolled.mean().to_numpy(), spread.std().to_numpy()
 
 
-def execute(target: np.ndarray, forward: np.ndarray, adv: np.ndarray, sigma: np.ndarray, costs: Costs) -> dict:
+def execute(
+    target: np.ndarray,
+    forward: np.ndarray,
+    adv: np.ndarray,
+    sigma: np.ndarray,
+    costs: Costs,
+    band: np.ndarray | None = None,
+) -> dict:
     """Trades towards the weights ``target`` day by day and charges for it. A stock whose traded value
     or volatility is not known that day is not traded. Every array of the answer has one value per
     day, as a share of the capital:
 
     ``ideal`` is the return of the target book, ``gross`` of the book the limit allowed, ``limit``
     their difference; ``spread``, ``impact`` and ``borrow`` are what was paid, and ``net`` is what is
-    left. ``traded`` is the value traded and ``size`` the value held, long and short together."""
+    left. ``traded`` is the value traded and ``size`` the value held, long and short together.
+
+    With ``band``, a stock is left as it is while it is within ``band`` of its target, and otherwise
+    brought to the edge of the band."""
+    return _earned(_trade(target, forward, adv, sigma, costs, band), forward)
+
+
+def _earned(days: dict, forward: np.ndarray) -> dict:
+    """The days on which some return is known."""
+    earned = ~np.isnan(forward).all(axis=1)
+    return {key: value[earned] for key, value in days.items()}
+
+
+def _trade(target, forward, adv, sigma, costs: Costs, band) -> dict:
+    """:func:`execute` with a value for every day."""
     known = np.isfinite(adv) & np.isfinite(sigma) & (adv > 0)
     most = np.full(target.shape, np.inf)
     if costs.max_share is not None:
@@ -191,7 +212,8 @@ def execute(target: np.ndarray, forward: np.ndarray, adv: np.ndarray, sigma: np.
     held = np.zeros(target.shape)
     now = np.zeros(target.shape[1])
     for t in range(len(target)):
-        now = now + np.clip(target[t] - now, -most[t], most[t])
+        want = target[t] if band is None else np.clip(now, target[t] - band[t], target[t] + band[t])
+        now = now + np.clip(want - now, -most[t], most[t])
         held[t] = now
     size = np.abs(np.diff(held, axis=0, prepend=0.0))
     with np.errstate(invalid="ignore", divide="ignore"):
@@ -202,7 +224,7 @@ def execute(target: np.ndarray, forward: np.ndarray, adv: np.ndarray, sigma: np.
     spread = size.sum(axis=1) * costs.half_spread_bps * 1e-4
     impact = costs.impact * np.sum(size * np.nan_to_num(sigma) * np.sqrt(share), axis=1)
     borrow = np.maximum(-held, 0).sum(axis=1) * costs.borrow_percent / 100 / YEAR
-    days = {
+    return {
         "ideal": ideal,
         "gross": gross,
         "limit": ideal - gross,
@@ -213,14 +235,69 @@ def execute(target: np.ndarray, forward: np.ndarray, adv: np.ndarray, sigma: np.
         "traded": size.sum(axis=1),
         "size": np.abs(held).sum(axis=1),
     }
-    earned = ~np.isnan(forward).all(axis=1)
-    return {key: value[earned] for key, value in days.items()}
 
 
 def portfolio(w: np.ndarray, panel, costs: Costs, delay: int = 1) -> dict:
     """:func:`execute` on the bars of a panel."""
     adv, sigma = liquidity(panel.close, panel.volume, panel.vwap, costs.window)
     return execute(w, forward_returns(panel.close, delay), adv, sigma, costs)
+
+
+# How far from its target a stock may stay, in average positions, for a stock of average cost.
+BANDS = (0.0, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0)
+
+
+def band_shape(adv: np.ndarray, sigma: np.ndarray, costs: Costs) -> np.ndarray:
+    """The band of one average position, wider where trading costs more: in proportion to what a trade
+    of that size costs in the stock, as a share of the mean over the stocks that day."""
+    names = adv.shape[1]
+    known = np.isfinite(adv) & np.isfinite(sigma) & (adv > 0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        impact = costs.impact * sigma * np.sqrt(costs.capital / names / adv)
+    cost = np.where(known, costs.half_spread_bps * 1e-4 + impact, 0.0)
+    total, count = cost.sum(axis=1, keepdims=True), known.sum(axis=1, keepdims=True)
+    mean = np.divide(total, count, out=np.zeros_like(total), where=count > 0)
+    relative = np.divide(cost, mean, out=np.where(known, 1.0, 0.0), where=mean > 0)
+    return relative / names
+
+
+def cost_aware(
+    target: np.ndarray,
+    forward: np.ndarray,
+    adv: np.ndarray,
+    sigma: np.ndarray,
+    costs: Costs,
+    first: int = 0,
+    train: int = 252,
+    test: int = 63,
+    delay: int = 1,
+) -> dict:
+    """Trades towards ``target`` only as far as it has paid to.
+
+    Each width of band in :data:`BANDS` is run over all days. Every ``test`` days the one that made
+    the most after costs on the ``train`` days before is taken, and if none made anything the book is
+    closed and stays out. As in :func:`walk_forward` a day counts only once its return is known.
+    ``first`` is the first day ``target`` means anything; nothing is held before ``first + test``.
+
+    The answer is that of :func:`execute` plus ``chosen``: the width taken for each block, None to
+    stay out."""
+    shape = band_shape(adv, sigma, costs)
+    nets = np.stack([_trade(target, forward, adv, sigma, costs, k * shape)["net"] for k in BANDS])
+    days = len(target)
+    aim, band = np.zeros(target.shape), np.zeros(target.shape)
+    chosen = []
+    for start in range(first + test, days, test):
+        # The last day fitted on is delay + 1 days before the first day traded.
+        past = nets[:, max(first, start - train) : start - delay]
+        score = past.mean(axis=1) if past.shape[1] else np.zeros(len(BANDS))
+        best = int(np.argmax(score))
+        width = BANDS[best] if score[best] > 0 else None
+        chosen.append(width)
+        if width is not None:
+            aim[start : start + test] = target[start : start + test]
+            band[start : start + test] = width * shape[start : start + test]
+    out = execute(aim, forward, adv, sigma, costs, band)
+    return {**out, "chosen": chosen}
 
 
 def annual_sharpe(returns: np.ndarray) -> float:

@@ -77,6 +77,7 @@ def study(
                 "built": float(size.mean()),
             }
         )
+    aware = _aware(weights[settings.method], forward, adv, sigma, settings)
     # The formulas tried on this data before, and the three ways of combining them, are all trials.
     tried = list(ledger.sharpes(key))
     tried += [
@@ -101,8 +102,25 @@ def study(
         "rows": rows,
         "methods": methods,
         "capacity": capacity,
+        "aware": aware,
         "trials": len(tried),
         "overfit": overfit,
+    }
+
+
+def _aware(weights, forward, adv, sigma, s: Settings) -> dict | None:
+    """The same weights traded at every change and only where it had paid, over the same days."""
+    begin = s.train + s.test
+    if len(weights) - s.delay - 1 <= begin + 1:
+        return None
+    blind = research.execute(weights, forward, adv, sigma, s.costs)
+    aware = research.cost_aware(weights, forward, adv, sigma, s.costs, s.train, s.train, s.test, s.delay)
+    chosen = aware.pop("chosen")
+    return {
+        "from": begin,
+        "blind": {name: values[begin:] for name, values in blind.items()},
+        "aware": {name: values[begin:] for name, values in aware.items()},
+        "chosen": chosen,
     }
 
 
@@ -186,6 +204,52 @@ def _costs(main: dict, c: research.Costs, capacity: list[dict]) -> str:
 <div class="wide"><table class="costs">{rows}</table></div>
 <p>The same choices with less money and with more: impact grows with the size of each trade, and the limit leaves more of the book unbuilt.</p>
 <div class="wide"><table><tr><th>Capital</th><th>a year, after all costs</th><th>Sharpe</th><th>book built</th></tr>{sizes}</table></div>"""
+
+
+def _trading_less(found: dict, last: str) -> str:
+    """Three columns over the same days: before costs, after them, and after them when the book trades
+    only where it had paid to."""
+    a, s = found["aware"], found["settings"]
+    if not a:
+        return ""
+    blind, aware, chosen = a["blind"], a["aware"], a["chosen"]
+
+    def sharpe(r: np.ndarray) -> str:
+        return _number(research.annual_sharpe(r))
+
+    def row(name: str, cells: list[str]) -> str:
+        return f"<tr><td>{name}</td>{''.join(f'<td>{c}</td>' for c in cells)}</tr>"
+
+    def paid(key: str) -> list[str]:
+        return ["", _yearly(-blind[key]), _yearly(-aware[key])]
+
+    rows = (
+        row("Return a year", [_yearly(blind["ideal"]), _yearly(blind["net"]), _yearly(aware["net"])])
+        + row("Sharpe ratio", [sharpe(blind["ideal"]), sharpe(blind["net"]), sharpe(aware["net"])])
+        + row("Half the spread", paid("spread"))
+        + row("Price impact", paid("impact"))
+        + row("Borrowing", paid("borrow"))
+        + row(
+            "Traded a day, of the capital",
+            ["", _percent(float(blind["traded"].mean())), f"{100 * float(aware['traded'].mean()):.1f}%"],
+        )
+    )
+    out = sum(c is None for c in chosen)
+    widths = sorted({c for c in chosen if c is not None})
+    used = (
+        f", and otherwise took bands of {', '.join(f'{w:g}' for w in widths)} average positions" if widths else ""
+    )
+    lines = [
+        ("gross", "before costs", blind["ideal"]),
+        ("other", "after costs, trading every change", blind["net"]),
+        ("net", "after costs, trading only where it had paid", aware["net"]),
+    ]
+    return f"""<h2>Trading less, knowing the costs</h2>
+<p>A stock is now left alone while it is within a band of its target, the band wider where a trade costs more. Every
+{s.test} days the width that made the most after costs on the days before is taken, and if none made anything the book is
+closed and waits. Over these {len(chosen)} stretches it stayed out in {out}{used}.</p>
+{_curves(lines, f"day {a['from'] + 1}", last)}
+<div class="wide"><table><tr><th></th><th>before costs</th><th>after costs</th><th>after costs, trading less</th></tr>{rows}</table></div>"""
 
 
 def _histogram(logits: np.ndarray) -> str:
@@ -288,6 +352,7 @@ happened. A signal of one day is traded {s.delay} day later; long what ranks hig
 {neutral}.</p>
 {_curves(lines, first, found["to"])}
 {_costs(main, s.costs, found["capacity"])}
+{_trading_less(found, found["to"])}
 <h2>Three ways to weigh the formulas</h2>
 <div class="wide"><table><tr><th>Formulas weighed</th><th>Sharpe before costs</th><th>after costs</th><th>turnover a day</th><th>real after {trials} trials</th></tr>{methods}</table></div>
 {overfit}

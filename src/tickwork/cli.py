@@ -71,6 +71,8 @@ def _report(args) -> None:
     Path(args.out).write_text(reporting.render(found), encoding="utf-8")
     main = found["methods"][args.method]
     line = f"walk-forward Sharpe {main['gross_sharpe']:.2f} before costs, {main['net_sharpe']:.2f} after"
+    if found["aware"]:
+        line += f", {research.annual_sharpe(found['aware']['aware']['net']):.2f} trading less"
     if found["overfit"]:
         line += f"; probability of backtest overfitting {found['overfit']['pbo']:.0%}"
     print(f"{line}; {found['trials']} trials\n{args.out}")

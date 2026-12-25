@@ -121,6 +121,68 @@ def test_liquidity_looks_only_back():
     assert np.allclose(short[1], sigma[:31], equal_nan=True)
 
 
+def test_a_band_by_hand():
+    """A position is left alone inside its band and brought to the band's edge outside it."""
+    target = np.array([[0.5, -0.5], [0.45, -0.45], [-0.5, 0.5], [-0.5, 0.5]])
+    ones = np.ones((4, 2))
+    free = research.Costs(half_spread_bps=0, impact=0, borrow_percent=0, max_share=None)
+    out = research.execute(target, 0 * ones, 1e9 * ones, 0.02 * ones, free, band=0.1 * ones)
+    assert np.allclose(out["size"], [0.8, 0.8, 0.8, 0.8])
+    assert np.allclose(out["traded"], [0.8, 0.0, 1.6, 0.0])
+
+
+def test_the_band_is_wider_where_trading_costs_more():
+    adv, sigma = np.array([[1e6, 4e6]]), np.full((1, 2), 0.02)
+    flat = research.Costs(capital=2e4, half_spread_bps=10, impact=0)
+    assert np.allclose(research.band_shape(adv, sigma, flat), 0.5)
+    # A trade of 10,000 dollars is 1% of one stock's day and 0.25% of the other's: 20 and 10 basis
+    # points of impact on top of no spread.
+    root = research.Costs(capital=2e4, half_spread_bps=0, impact=1)
+    assert np.allclose(research.band_shape(adv, sigma, root), [[2 / 3, 1 / 3]])
+
+
+def aware(signal: np.ndarray, close: np.ndarray, costs: research.Costs):
+    """The cost-blind and the cost-aware book of one signal, with equal trading days for all."""
+    adv, sigma = np.full(close.shape, 1e9), np.full(close.shape, 0.02)
+    w, forward = research.weights(signal), research.forward_returns(close)
+    blind = research.execute(w, forward, adv, sigma, costs)
+    return blind, research.cost_aware(w, forward, adv, sigma, costs, train=250, test=50)
+
+
+def test_a_strong_effect_is_still_traded_and_still_pays():
+    signals, close = planted(seed=11, days=900, names=40)
+    costs = research.Costs(half_spread_bps=5, impact=0.1)
+    blind, chosen = aware(signals[0], close, costs)
+    assert None not in chosen["chosen"]
+    assert chosen["net"][50:].mean() > 0.001 and chosen["net"][50:].mean() >= blind["net"][50:].mean()
+
+
+def test_noise_is_hardly_traded():
+    """A width can still look good on past days by luck, so this is a share, not zero."""
+    shares = []
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        signal, returns = rng.standard_normal((900, 40)), 0.02 * rng.standard_normal((900, 40))
+        blind, chosen = aware(signal, prices(returns), research.Costs(half_spread_bps=5, impact=0.1))
+        shares.append(chosen["traded"].sum() / blind["traded"].sum())
+        assert chosen["net"].sum() > blind["net"].sum(), seed
+    assert np.mean(shares) < 0.03 and max(shares) < 0.1
+
+
+def test_the_choice_of_band_does_not_look_ahead():
+    signals, close = planted(seed=12, days=500, names=20)
+    w, forward = research.weights(signals[0]), research.forward_returns(close)
+    adv, sigma = np.full(close.shape, 1e9), np.full(close.shape, 0.02)
+    costs = research.Costs(half_spread_bps=15, impact=0.1)
+    whole = research.cost_aware(w, forward, adv, sigma, costs, train=120, test=40)
+    for cut in (201, 333):
+        short = research.cost_aware(
+            w[:cut], research.forward_returns(close[:cut]), adv[:cut], sigma[:cut], costs, train=120, test=40
+        )
+        days = cut - 2
+        assert np.allclose(short["traded"][:days], whole["traded"][:days], rtol=0, atol=1e-12), cut
+
+
 def test_walk_forward_weighs_the_formulas_that_work():
     signals, close = planted(seed=5)
     flipped = [signals[0], -signals[1], signals[2]]
@@ -209,7 +271,8 @@ def test_the_report_command_writes_a_page(tmp_path, monkeypatch, capsys):
     page = out.read_text()
     assert "13 trials" in capsys.readouterr().out
     assert "probability of backtest overfitting" in page and "group mean taken out" in page
-    assert page.count("<svg") == 2 and not re.search(r"\bnan\b", page.lower())
+    assert "Trading less, knowing the costs" in page
+    assert page.count("<svg") == 3 and not re.search(r"\bnan\b", page.lower())
     assert all(x in page for x in ("Where the return goes", "Price impact", "Borrowing", "$100 million"))
 
 
