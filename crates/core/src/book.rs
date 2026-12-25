@@ -4,10 +4,10 @@
 //! another, and an order holds the slot of its level, so taking shares off an order searches for
 //! nothing. A side is a sorted array of `(price, level slot)` with the best price at the end, where
 //! almost all the changes happen. Both slabs hand out the slot freed last, the one most likely
-//! still in cache.
+//! still in cache. Order numbers lead to order slots through [`Index`].
 
+use crate::index::Index;
 use crate::itch::{Body, Message, Price, Side};
-use rustc_hash::FxHashMap;
 use std::cmp::Ordering::{Equal, Greater, Less};
 
 const NONE: u32 = u32::MAX;
@@ -131,7 +131,7 @@ pub struct Book {
     free: Vec<u32>,
     levels: Vec<Level>,
     free_levels: Vec<u32>,
-    index: FxHashMap<u64, u32>,
+    index: Index,
     instruments: Vec<Instrument>,
     pub anomalies: Anomalies,
 }
@@ -149,7 +149,7 @@ impl Book {
             free: Vec::new(),
             levels: Vec::new(),
             free_levels: Vec::new(),
-            index: FxHashMap::default(),
+            index: Index::default(),
             instruments: std::iter::repeat_with(Instrument::default).take(1 << 16).collect(),
             anomalies: Anomalies::default(),
         }
@@ -196,7 +196,8 @@ impl Book {
             self.anomalies.empty_order += 1;
             return None;
         }
-        if self.index.contains_key(&id) {
+        let orders = &self.orders;
+        if self.index.find(id, |slot| orders[slot as usize].id == id).is_some() {
             self.anomalies.duplicate_order += 1;
             return None;
         }
@@ -239,7 +240,8 @@ impl Book {
 
     /// `traded` is `None` for a cancel and `Some` for an execution, with its price if it differs.
     fn reduce(&mut self, id: u64, shares: u32, traded: Option<Option<Price>>) -> Option<Removed> {
-        let Some(&slot) = self.index.get(&id) else {
+        let orders = &self.orders;
+        let Some((found, slot)) = self.index.find(id, |slot| orders[slot as usize].id == id) else {
             self.anomalies.unknown_order += 1;
             return None;
         };
@@ -268,7 +270,7 @@ impl Book {
                 ladder.remove(at);
                 self.free_levels.push(order.level);
             }
-            self.index.remove(&id);
+            self.index.remove(found);
             self.free.push(slot);
         } else {
             self.orders[slot as usize].shares -= taken;
@@ -340,7 +342,8 @@ impl Book {
 
     /// The side, price and remaining shares of a live order.
     pub fn order(&self, id: u64) -> Option<(u16, Side, Price, u32)> {
-        let o = &self.orders[*self.index.get(&id)? as usize];
+        let (_, slot) = self.index.find(id, |slot| self.orders[slot as usize].id == id)?;
+        let o = &self.orders[slot as usize];
         let level = &self.levels[o.level as usize];
         Some((level.locate, level.side, level.price, o.shares))
     }
