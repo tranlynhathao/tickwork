@@ -62,6 +62,9 @@ pub fn send(socket: &UdpSocket, packet: &[u8], to: SocketAddr) -> io::Result<()>
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
                 std::hint::spin_loop();
             }
+            // macOS says this, where Linux would block.
+            #[cfg(unix)]
+            Err(e) if e.raw_os_error() == Some(libc::ENOBUFS) => std::hint::spin_loop(),
             Err(e) => return Err(e),
         }
     }

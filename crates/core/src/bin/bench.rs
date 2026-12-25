@@ -9,13 +9,23 @@
 //! "Tick to order" is timed only for messages that lead to an order: with one thread, from the
 //! frame in hand to the last of its orders encoded; through the queues, from the moment the message
 //! was due to the last of its orders put on the outgoing queue.
+//!
+//! "Packet to order" goes through the kernel on this machine (`--udp-rates 50000,100000`): each
+//! message is sent in a MoldUDP64 packet of its own on two lines of UDP loopback, and each order is
+//! sent on by UDP. It is timed to the return of the last order's send, from the moment the packet was
+//! due to be sent, and from the moment it was read from its socket. No network card or wire is
+//! involved.
 
 use std::fmt::Write as _;
-use std::time::Instant;
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use tickwork_core::book::Book;
 use tickwork_core::hist::Histogram;
 use tickwork_core::itch::{self, Frames};
 use tickwork_core::live::{Trader, Wire};
+use tickwork_core::mold::{END_OF_SESSION, HEADER, Header, Store};
+use tickwork_core::udp::{self, Line, Receiver, SESSION};
 use tickwork_core::{spsc, synth};
 
 /// macOS does not let a thread be tied to a core on Apple silicon; the highest quality-of-service
@@ -163,6 +173,97 @@ fn tick_to_order(data: &[u8], instruments: u16, rate: u64) -> (Histogram, u64) {
     })
 }
 
+struct Loopback {
+    from_due: Histogram,
+    from_read: Histogram,
+    orders: u64,
+    requests: u64,
+    held: u64,
+}
+
+/// The first `messages` of the day, one a packet at `rate` a second, through UDP on loopback to the
+/// trader on this thread and on to a socket that reads the orders.
+fn over_udp(data: &[u8], instruments: u16, rate: u64, messages: u64) -> io::Result<Loopback> {
+    let store = Store::new(data);
+    let messages = messages.min(store.len());
+    let server = udp::loopback()?;
+    let mut receiver = Receiver::new([udp::loopback()?, udp::loopback()?], server.local_addr()?)?;
+    let lines = receiver.lines()?;
+    let (out, sink) = (udp::loopback()?, udp::loopback()?);
+    let to_sink = sink.local_addr()?;
+    let stop = AtomicBool::new(false);
+    let start = Instant::now() + Duration::from_millis(5);
+    let due = move |number: u64| start + Duration::from_nanos((number - 1) * 1_000_000_000 / rate);
+    std::thread::scope(|s| {
+        s.spawn(|| -> io::Result<()> {
+            pin(0);
+            let socket = udp::loopback()?;
+            let mut faultless = Line::new(udp::Faults::default(), 0);
+            let mut packet = Vec::new();
+            for number in 1..=messages {
+                while Instant::now() < due(number) {
+                    std::hint::spin_loop();
+                }
+                store.packet(SESSION, number, 1, &mut packet);
+                for line in lines {
+                    udp::send(&socket, &packet, line)?;
+                }
+                udp::answer(&server, &store, &mut faultless)?;
+            }
+            let end = Header { session: SESSION, sequence: messages + 1, count: END_OF_SESSION };
+            let end: [u8; HEADER] = end.to_bytes();
+            while !stop.load(Ordering::Relaxed) {
+                udp::answer(&server, &store, &mut faultless)?;
+                for line in lines {
+                    udp::send(&socket, &end, line)?;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(())
+        });
+        // Stands in for the exchange's side of the order line.
+        s.spawn(|| -> io::Result<()> {
+            pin(2);
+            sink.set_nonblocking(false)?;
+            sink.set_read_timeout(Some(Duration::from_millis(10)))?;
+            let mut order = [0; 64];
+            while !stop.load(Ordering::Relaxed) {
+                std::hint::black_box(udp::receive(&sink, &mut order)?);
+            }
+            Ok(())
+        });
+        pin(1);
+        let mut trader = Trader::new(instruments, 100);
+        let (mut from_due, mut from_read, mut orders) = (Histogram::default(), Histogram::default(), 0);
+        let mut failed = Ok(());
+        let began = Instant::now();
+        while !receiver.stream.finished() && failed.is_ok() {
+            let polled = receiver.poll(|read, number, message| {
+                let sent = trader.on_frame(message, |order| {
+                    if let Err(e) = udp::send(&out, &order, to_sink) {
+                        failed = Err(e);
+                    }
+                });
+                if sent > 0 {
+                    let now = Instant::now();
+                    from_due.record(now.saturating_duration_since(due(number)).as_nanos() as u64);
+                    from_read.record(now.duration_since(read).as_nanos() as u64);
+                    orders += sent as u64;
+                }
+            });
+            if let Err(e) = polled {
+                failed = Err(e);
+            } else if began.elapsed() > Duration::from_secs(120) {
+                failed = Err(io::Error::other(format!("stopped at message {}", receiver.stream.next())));
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        failed?;
+        let stats = receiver.stream.stats;
+        Ok(Loopback { from_due, from_read, orders, requests: stats.requests, held: stats.held })
+    })
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
@@ -175,6 +276,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let rates: Vec<u64> = value("--rates")
         .map_or("500000,2000000", String::as_str)
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<_, _>>()?;
+    let udp_rates: Vec<u64> = value("--udp-rates")
+        .map_or("50000,100000", String::as_str)
         .split(',')
         .map(str::parse)
         .collect::<Result<_, _>>()?;
@@ -240,11 +346,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         queued.push((format!("tick to order, queues at {rate} messages/s"), h));
     }
 
+    let mut network = Vec::new();
+    for &rate in &udp_rates {
+        let run = over_udp(&data, instruments, rate, 500_000)?;
+        network.push(format!(
+            "packet to order at {rate} messages/s: {} orders, {} requests, {} messages held for an earlier one",
+            run.orders, run.requests, run.held
+        ));
+        queued.push((format!("packet due to order sent, UDP loopback at {rate} messages/s"), run.from_due));
+        queued.push((format!("packet read to order sent, UDP loopback at {rate} messages/s"), run.from_read));
+    }
+
     let mut report = String::new();
     writeln!(report, "input: {source}; {count} messages, {} bytes", data.len())?;
     writeln!(report, "threads: {pinning}")?;
     writeln!(report, "clock step: {step} ns")?;
     writeln!(report, "tick to order: {orders} orders, one trader on each of {instruments} instruments")?;
+    for line in network {
+        writeln!(report, "{line}")?;
+    }
     for (name, (best, median)) in [("parse", parse), ("parse and book", update)] {
         let per_s = |s: f64| count as f64 / s / 1e6;
         writeln!(report, "{name}: {:.1} M messages/s best of 7, {:.1} median", per_s(best), per_s(median))?;
