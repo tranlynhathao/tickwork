@@ -226,6 +226,8 @@ fn normal_quantile(p: f64) -> f64 {
 
 /// The best Sharpe ratio that luck alone would give among this many tries (Bailey and López de
 /// Prado, 2014).
+// The constant of the paper's formula, written out: the toolchains in use do not all name it.
+#[allow(clippy::approx_constant)]
 pub fn expected_maximum(sharpes: &[f64]) -> f64 {
     let n = sharpes.len() as f64;
     if sharpes.len() < 2 {
