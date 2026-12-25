@@ -2,15 +2,16 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer push replaces a run on main; on other branches every push is run to the end.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref == 'refs/heads/main' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:

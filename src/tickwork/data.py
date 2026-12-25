@@ -74,3 +74,21 @@ def synthetic(seed: int = 1, days: int = 750, names: int = 100) -> Panel:
     bars = [np.where(absent, np.nan, x) for x in (open_, high, low, close, volume, vwap)]
     dates = pd.bdate_range("2020-01-01", periods=days).to_numpy()
     return Panel(dates, np.array([f"S{i:04d}" for i in range(names)]), *bars)
+
+
+def swinging(seed: int = 3, days: int = 600, names: int = 40) -> Panel:
+    """Made-up bars in which price and traded value turn every day, by a growing amount. A formula that
+    ranks a slow average over a few days meets ties on ordinary bars and may never have a value there."""
+    rng = np.random.default_rng(seed)
+    day = np.arange(days)[:, None]
+    turn = np.where(day % 2 == 0, 1.0, -1.0)
+    close = np.round(50 * np.exp(0.03 * turn + 0.02 * rng.standard_normal((days, names))), 2)
+    open_ = np.round(close * np.exp(0.005 * rng.standard_normal((days, names))), 2)
+    high = np.round(np.maximum(open_, close) * 1.01, 2)
+    low = np.round(np.minimum(open_, close) * 0.99, 2)
+    vwap = np.round((open_ + high + low + close) / 4, 4)
+    # The swing of the traded value grows, so its 60-day average rises and falls on alternate days.
+    traded = 1e8 * (1 + turn * 0.8 * (day + 1) / days + 0.02 * rng.standard_normal((days, names)))
+    volume = np.round(traded / vwap, -2)
+    dates = pd.bdate_range("2020-01-01", periods=days).to_numpy()
+    return Panel(dates, np.array([f"S{i:04d}" for i in range(names)]), open_, high, low, close, volume, vwap)

@@ -39,3 +39,14 @@ def test_shared_parts_are_computed_once():
 def test_mistakes_are_refused(formula):
     with pytest.raises(ValueError):
         tickwork.Plan([formula])
+
+
+def test_swinging_bars_give_values_to_short_ranks_of_slow_averages():
+    formula = "ts_rank(decay_linear(ts_argmax(correlation(ts_rank(close, 7), ts_rank(adv60, 4), 3), 12), 14), 13)"
+    plain, swinging = data.synthetic(7, 300, 8), data.swinging(days=300, names=8)
+    share = [np.isfinite(tickwork.evaluate([formula], p)[0][100:]).mean() for p in (plain, swinging)]
+    assert share[1] > 0.3 and share[1] > 20 * share[0], share
+    same, _ = reference.agreement(
+        tickwork.evaluate([formula], swinging)[0], reference.Reference(swinging)(formula)
+    )
+    assert same

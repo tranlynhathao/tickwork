@@ -51,25 +51,31 @@ def formulas() -> dict[str, str]:
 def check(out: str | None = None, days: int = 400, names: int = 8) -> int:
     """Each formula in the engine and in pandas on the same made-up bars. 0 if none differs.
 
-    A formula that has no value anywhere is reported as such: that both are empty shows nothing."""
-    panel = data.synthetic(seed=7, days=days, names=names)
+    Both being empty shows nothing, so a formula with no value on the ordinary bars is run again on
+    bars that turn every day (:func:`tickwork.data.swinging`); if it is empty there too, it is
+    reported as such."""
     chosen = formulas()
-    slow = reference.Reference(panel)
-    results = tickwork.evaluate(list(chosen.values()), panel)
-    rows, outcome = ["alpha,result,largest_relative_difference,cells_with_a_value"], {}
-    for (name, formula), got in zip(chosen.items(), results, strict=True):
-        same, worst = reference.agreement(got, slow(formula))
-        cells = int((got == got).sum())
-        outcome[name] = "differs" if not same else "agrees" if cells else "no values"
-        rows.append(f"{name},{outcome[name]},{worst:.3g},{cells}")
-        print(rows[-1], flush=True)
+    rows = ["alpha,result,largest_relative_difference,cells_with_a_value,bars"]
+    outcome: dict[str, str] = {}
+    panels = {"plain": lambda: data.synthetic(7, days, names), "swinging": data.swinging}
+    for bars, make in panels.items():
+        left = {n: f for n, f in chosen.items() if outcome.get(n, "no values") == "no values"}
+        if not left:
+            break
+        panel = make()
+        slow = reference.Reference(panel)
+        for (name, formula), got in zip(left.items(), tickwork.evaluate(list(left.values()), panel), strict=True):
+            same, worst = reference.agreement(got, slow(formula))
+            cells = int((got == got).sum())
+            outcome[name] = "differs" if not same else "agrees" if cells else "no values"
+            if outcome[name] != "no values" or bars == "swinging":
+                rows.append(f"{name},{outcome[name]},{worst:.3g},{cells},{bars}")
+                print(rows[-1], flush=True)
     if out:
+        rows[1:] = sorted(rows[1:])
         Path(out).write_text("\n".join(rows) + "\n")
     named = {kind: [n for n, o in outcome.items() if o == kind] for kind in ("agrees", "no values", "differs")}
-    print(
-        f"of {len(chosen)} formulas on {days} days of {names} instruments: "
-        + ", ".join(f"{len(v)} {k}" for k, v in named.items())
-    )
+    print(f"of {len(chosen)} formulas: " + ", ".join(f"{len(v)} {k}" for k, v in named.items()))
     for kind in ("no values", "differs"):
         if named[kind]:
             print(f"{kind}:", " ".join(named[kind]))
