@@ -8,6 +8,7 @@
 //! comparison included, and a result that is not finite becomes missing. A rolling operation needs
 //! its whole window. Ties in a rank get the average of their ranks.
 
+pub mod costs;
 mod eval;
 mod parse;
 mod plan;

@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tickwork: waiting in line at an exchange</title>
-<meta name="description" content="An order book over time, our orders waiting their turn in it, and trading formulas scored, all computed in your browser.">
+<meta name="description" content="An order book over time, our orders waiting their turn in it, and what a trading rule keeps after costs, all computed in your browser.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23e8772e' d='M1 2h9v3H1z'/%3E%3Cpath fill='%2318a86b' d='M1 6.5h14v3H1z'/%3E%3Cpath fill='%232f7bde' d='M1 11h6v3H1z'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <main>
@@ -65,9 +65,10 @@
   </section>
 
   <section id="research" hidden aria-labelledby="research-h">
-    <h2 id="research-h">Would this rule have picked winners?</h2>
-    <p>Type a formula over daily prices and volumes. It is compiled and run on <span id="panel-size"></span> by the same Rust
-      engine, here in your browser.</p>
+    <h2 id="research-h">Does the profit survive the costs of trading?</h2>
+    <p>A rule for picking stocks can look good on paper and still lose money, because every trade costs something. Type a rule
+      over daily prices and volumes: each day it buys the stocks it ranks high and sells the ones it ranks low. The same Rust
+      engine works it out on <span id="panel-size"></span>, here in your browser.</p>
     <form id="ask-formula">
       <input id="formula" spellcheck="false" autocomplete="off" aria-label="Formula">
       <button type="submit">Run</button>
@@ -76,15 +77,29 @@
     <p id="wrong" role="alert" hidden></p>
     <div id="answer">
       <p id="verdict"></p>
+      <fieldset id="money">
+        <legend>Money put to work</legend>
+        <label><input type="radio" name="money" value="100000"><span>$100,000</span></label>
+        <label><input type="radio" name="money" value="1000000" checked><span>$1 million</span></label>
+        <label><input type="radio" name="money" value="10000000"><span>$10 million</span></label>
+        <label><input type="radio" name="money" value="100000000"><span>$100 million</span></label>
+      </fieldset>
       <figure>
-        <canvas id="curve" role="img" aria-label="Sum of daily returns"></canvas>
-        <figcaption>Buy what the formula ranks high, sell what it ranks low, every day: the returns added up, before costs.</figcaption>
+        <canvas id="curve" role="img" aria-label="Money made over time, before costs and after them"></canvas>
+        <figcaption class="key">
+          <span><i class="line before"></i>before any cost</span>
+          <span><i class="line gap"></i>after the price gap</span>
+          <span><i class="line kept"></i>what you keep, after every cost</span>
+        </figcaption>
       </figure>
+      <table id="receipt"><caption>A year of this rule, in dollars</caption><tbody></tbody></table>
+      <p id="luck"></p>
       <p id="detail"></p>
     </div>
-    <p class="note">These bars are made up, with a weak five-day reversal planted in them, so reversal rules should look good;
-      on real prices expect far less. Every new formula you try counts against the next one: try enough and one looks good by
-      luck alone.</p>
+    <p class="note">These bars are made up, with a weak five-day reversal planted in them, so reversal rules make a little
+      before costs; on real prices expect less. The charges are assumptions: 0.05% of every trade for the price gap, the
+      square-root law for price impact (<a href="https://arxiv.org/abs/1105.1694">Tóth et al., 2011</a>), 0.5% a year to
+      borrow, and no order above 5% of what a stock usually trades in a day.</p>
   </section>
 </main>
 <script type="module" src="app.js"></script>

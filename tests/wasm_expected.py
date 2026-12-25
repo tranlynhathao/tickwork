@@ -21,6 +21,10 @@ REPLAYS = [
 ]
 
 
+# Two amounts of money, one of them large enough for the trading limit to bind.
+CHARGES = [{"capital": 1e6, "maxShare": 0.05}, {"capital": 5e7, "maxShare": 0.05}, {"capital": 1e7, "maxShare": 0}]
+
+
 def finite(v: float) -> float | None:
     return float(v) if math.isfinite(v) else None
 
@@ -40,6 +44,26 @@ def main(out: Path) -> None:
         }
         for r in reports
     ]
+
+    charged = []
+    signals = tickwork.evaluate(list(EXAMPLES.values()), panel)
+    for params in CHARGES:
+        costs = research.Costs(
+            capital=params["capital"], max_share=params["maxShare"] if params["maxShare"] > 0 else None
+        )
+        for formula, signal in zip(EXAMPLES.values(), signals, strict=True):
+            p = research.portfolio(research.weights(signal), panel, costs)
+            spread = p["gross"] - p["spread"]
+            yearly = {k: float(p[k].mean() * research.YEAR) for k in ("ideal", "net", *research.ITEMS)}
+            curves = {"ideal": p["ideal"], "spread": spread, "impact": spread - p["impact"], "net": p["net"]}
+            charged.append(
+                {
+                    "formula": formula,
+                    "params": params,
+                    "yearly": yearly,
+                    "curve": {k: np.cumsum(v).tolist() for k, v in curves.items()},
+                }
+            )
 
     raw = tickwork.generate(
         seed=DAY["seed"], instruments=1, messages=DAY["messages"], gap_ns=DAY["gap_us"] * 1_000
@@ -71,6 +95,7 @@ def main(out: Path) -> None:
         "checks": CHECKS,
         "examples": list(EXAMPLES.values()),
         "scores": scores,
+        "costs": charged,
         "replays": replays,
     }
     (out / "expected.json").write_text(json.dumps(expected))

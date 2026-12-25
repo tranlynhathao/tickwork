@@ -41,6 +41,17 @@ want.scores.forEach((expected, i) => {
 });
 console.log(`${want.scores.length} score reports agree to 1e-9`);
 
+// Costs: what each charge takes and what is left, day by day.
+for (const { formula, params, yearly, curve } of want.costs) {
+  const got = tw.costs(formula, params);
+  for (const [key, value] of Object.entries(yearly)) close(got.yearly[key], value, `${key} a year, ${formula}`);
+  for (const [key, values] of Object.entries(curve)) {
+    assert.equal(got.curve[key].length, values.length, `${key} curve of ${formula}`);
+    values.forEach((v, i) => close(got.curve[key][i], v, `${key}[${i}] of ${formula}`));
+  }
+}
+console.log(`${want.costs.length} cost accounts agree to 1e-9`);
+
 // Backtests: the same orders and fills.
 tw.day(want.day.seed, want.day.messages, want.day.gap_us);
 for (const { params, digest, orders, fills, value, fees } of want.replays) {

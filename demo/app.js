@@ -4,6 +4,8 @@ import { engine } from "./engine.js";
 const DAY = { seed: 11, messages: 12_000, gapUs: 20_000 };
 const EXAMPLES = {
   "5-day reversal": "rank(-delta(close, 5))",
+  "the same, traded slowly": "decay_linear(rank(-delta(close, 5)), 20)",
+  "within each industry": "rank(-indneutralize(delta(close, 5), industry))",
   "reversal on volume": "rank(-delta(close, 3)) * rank(volume / adv20)",
   "gap to average price": "rank((vwap - close) / close)",
   "close within the range": "rank((close - low) / (high - low))",
@@ -267,7 +269,7 @@ function market(tw) {
     replay();
     show(at);
   }
-  document.querySelectorAll("input[type=radio]").forEach((input) => (input.onchange = again));
+  document.querySelectorAll("#delay input, #style input").forEach((input) => (input.onchange = again));
 
   tw.day(DAY.seed, DAY.messages, DAY.gapUs);
   replay();
@@ -281,10 +283,13 @@ function market(tw) {
   };
 }
 
+const dollars = (v) => `${v < 0 ? "−" : "+"}$${Math.abs(Math.round(v)).toLocaleString("en-US")}`;
+const short = (v) => `${v < 0 ? "−" : ""}$${Math.abs(v).toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 })}`;
+
 function research(tw, size) {
   const box = $("formula");
   const key = (s) => s.replace(/\s+/g, "").toLowerCase();
-  let report = null;
+  let account = null, capital = 1e6;
   $("panel-size").textContent = `${size.days} made-up days of ${size.names} stocks`;
 
   const chips = Object.entries(EXAMPLES).map(([name, formula]) => {
@@ -298,77 +303,131 @@ function research(tw, size) {
   });
   $("chips").replaceChildren(...chips);
 
+  // The book's value over time: before costs, after the price gap, and after every cost.
   function curve() {
     const { g, w, h } = surface($("curve"));
-    const values = report.curve;
-    const low = Math.min(0, ...values), high = Math.max(0, ...values);
-    const pad = { left: 46, right: 8, top: 10, bottom: 22 };
+    const lines = [["--bid", account.curve.ideal, 2], ["--ask", account.curve.spread, 2], ["--ours", account.curve.net, 3]];
+    const all = lines.flatMap(([, values]) => values).map((v) => v * capital);
+    const low = Math.min(0, ...all), high = Math.max(0, ...all);
+    const pad = { left: 64, right: 8, top: 10, bottom: 22 };
+    const count = account.curve.net.length;
     const y = (v) => pad.top + ((high - v) / (high - low || 1)) * (h - pad.top - pad.bottom);
-    const x = (i) => pad.left + (i / Math.max(1, values.length - 1)) * (w - pad.left - pad.right);
+    const x = (i) => pad.left + (i / Math.max(1, count - 1)) * (w - pad.left - pad.right);
     g.fillStyle = css("--soft");
     g.strokeStyle = css("--line");
     g.textAlign = "right";
     g.textBaseline = "middle";
-    const grid = high - low > 0.4 ? 0.2 : 0.05;
+    const rough = (high - low || 1) / 5;
+    const scale = 10 ** Math.floor(Math.log10(rough));
+    const grid = scale * [1, 2, 5, 10].find((k) => k * scale >= rough);
     for (let v = Math.ceil(low / grid) * grid; v <= high; v += grid) {
       g.beginPath();
       g.moveTo(pad.left, y(v));
       g.lineTo(w - pad.right, y(v));
       g.stroke();
-      g.fillText(`${Math.round(v * 100)}%`, pad.left - 8, y(v));
+      g.fillText(short(v), pad.left - 8, y(v));
     }
     g.textBaseline = "alphabetic";
     g.textAlign = "left";
-    g.fillText("day 1", pad.left, h - 5);
+    g.fillText("start", pad.left, h - 5);
     g.textAlign = "right";
-    g.fillText(`day ${values.length}`, w - pad.right, h - 5);
+    g.fillText(`${(count / 252).toFixed(0)} years later`, w - pad.right, h - 5);
     g.strokeStyle = css("--soft");
     g.beginPath();
     g.moveTo(pad.left, y(0));
     g.lineTo(w - pad.right, y(0));
     g.stroke();
-    g.strokeStyle = css(values.at(-1) >= 0 ? "--ours" : "--ask");
-    g.lineWidth = 2;
-    g.beginPath();
-    values.forEach((v, i) => g[i ? "lineTo" : "moveTo"](x(i), y(v)));
-    g.stroke();
+    for (const [colour, values, width] of lines) {
+      g.strokeStyle = css(colour);
+      g.lineWidth = width;
+      g.beginPath();
+      values.forEach((v, i) => g[i ? "lineTo" : "moveTo"](x(i), y(v * capital)));
+      g.stroke();
+    }
+  }
+
+  // Where the money goes, item by item.
+  function receipt() {
+    const year = Object.fromEntries(Object.entries(account.yearly).map(([k, v]) => [k, v * capital]));
+    const items = [
+      ["Made before any cost", "", year.ideal, "before"],
+      ["The price gap", "You buy a little above and sell a little below.", -year.spread, "gap"],
+      ["Your own orders move the price", "The bigger the order, the worse the price you get.", -year.impact, "push"],
+      ["Borrowing", "Selling shares you do not have means renting them.", -year.borrow, "push"],
+      ["Orders too large for a day", "Trading that had to wait, for better or worse.", -year.limit, "push"],
+      ["What you keep", "", year.net, "kept"],
+    ];
+    const widest = Math.max(...items.map((i) => Math.abs(i[2]))) || 1;
+    const rows = items
+      .filter(([, , v, kind]) => kind === "before" || kind === "kept" || Math.abs(v) >= 1)
+      .map(([name, why, v, kind]) => {
+        const row = el("tr", kind === "kept" ? "total" : "");
+        const what = el("th", "", name);
+        what.scope = "row";
+        if (why) what.append(el("small", "", why));
+        const bar = el("td", "bar");
+        const fill = el("i", kind);
+        fill.style.width = `${(100 * Math.abs(v)) / widest}%`;
+        bar.append(fill);
+        row.append(what, el("td", "amount", dollars(v)), bar);
+        return row;
+      });
+    $("receipt").tBodies[0].replaceChildren(...rows);
+    return year;
+  }
+
+  function verdict(year) {
+    const of = capital >= 1e6 ? `$${capital / 1e6} million` : `$${capital.toLocaleString("en-US")}`;
+    const paid = year.ideal - year.net;
+    if (year.ideal <= 0)
+      return `This rule loses money even before costs: ${dollars(year.ideal)} a year on ${of}. Trading it, you end up with ${dollars(year.net)}.`;
+    if (year.net > 0)
+      return `It survives the costs: ${dollars(year.ideal)} a year on ${of} before them, ${dollars(year.net)} after.`;
+    const times = paid / year.ideal;
+    const more = times >= 2 ? `, ${times.toFixed(0)} times what it made` : "";
+    return `The costs ate the profit. On ${of} the rule made ${dollars(year.ideal)} a year, trading it cost $${Math.round(paid).toLocaleString("en-US")}${more}, and you end up with ${dollars(year.net)}.`;
+  }
+
+  function fail(message) {
+    $("wrong").textContent = message;
+    $("wrong").hidden = false;
+    $("answer").hidden = true;
   }
 
   function score() {
     const formula = box.value.trim();
     if (!formula) return;
     chips.forEach((c, i) => c.setAttribute("aria-pressed", key(Object.values(EXAMPLES)[i]) === key(formula)));
+    capital = Number(document.querySelector("input[name=money]:checked").value);
     const start = performance.now();
     let answer;
     try {
       answer = tw.score([formula]);
+      account = tw.costs(formula, { capital });
     } catch (error) {
-      if (!(error instanceof WebAssembly.RuntimeError)) {
-        $("wrong").textContent = error.message.replace("formula 1: ", "");
-        $("wrong").hidden = false;
-        $("answer").hidden = true;
-        return;
-      }
-      $("wrong").textContent = "That formula needs more than the engine has here. Reload the page to go on.";
-      $("wrong").hidden = false;
-      return;
+      const broken = error instanceof WebAssembly.RuntimeError;
+      return fail(broken ? "That formula needs more than the engine has here. Reload the page to go on." : error.message.replace("formula 1: ", ""));
     }
     const took = performance.now() - start;
     $("wrong").hidden = true;
     $("answer").hidden = false;
-    report = answer.reports[0];
-    const tries = answer.tried === 1 ? "one try" : `${answer.tried} tries`;
+    const report = answer.reports[0];
     if (report.sharpe_day === null) {
+      account = null;
       $("verdict").textContent = "This formula never tells one stock from another, so there is nothing to trade.";
-    } else {
-      const sharpe = report.sharpe_day * Math.sqrt(252);
-      const sure = report.deflated * 100;
-      // A probability this close to one is not certainty, and is not written as if it were.
-      const chance = sure > 99 ? "over 99%" : `${sure.toFixed(0)}%`;
-      const meaning = sure >= 95 ? "unlikely to be luck" : sure >= 50 ? "could well be luck" : "nothing but luck so far";
-      $("verdict").textContent =
-        `Sharpe ratio ${sharpe.toFixed(2)} a year before costs. Counting your ${tries}, the chance it is real is ${chance}: ${meaning}.`;
+      $("receipt").tBodies[0].replaceChildren();
+      $("luck").textContent = $("detail").textContent = "";
+      surface($("curve"));
+      return;
     }
+    $("verdict").textContent = verdict(receipt());
+    const tries = answer.tried === 1 ? "one try" : `${answer.tried} tries`;
+    const sure = report.deflated * 100;
+    // A probability this close to one is not certainty, and is not written as if it were.
+    const chance = sure > 99 ? "over 99%" : `${sure.toFixed(0)}%`;
+    const meaning = sure >= 95 ? "unlikely to be luck" : sure >= 50 ? "could well be luck" : "nothing but luck so far";
+    $("luck").textContent =
+      `Before costs its Sharpe ratio is ${(report.sharpe_day * Math.sqrt(252)).toFixed(2)} a year. Counting your ${tries}, the chance that this is real is ${chance}: ${meaning}.`;
     const value = (v, places) => (v === null ? "none" : v.toFixed(places));
     $("detail").textContent =
       `Information coefficient ${value(report.ic, 4)} (t = ${value(report.ic_t, 1)}); after 1, 2, 5 and 10 days: ` +
@@ -381,8 +440,9 @@ function research(tw, size) {
     event.preventDefault();
     score();
   };
+  document.querySelectorAll("input[name=money]").forEach((input) => (input.onchange = score));
   box.value = EXAMPLES["5-day reversal"];
-  return { score, redraw: () => report && !$("answer").hidden && curve() };
+  return { score, redraw: () => account && !$("answer").hidden && curve() };
 }
 
 async function start() {

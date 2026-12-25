@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use tickwork_alpha::costs::{self, Costs};
 use tickwork_alpha::score;
 use tickwork_core::backtest::{Config, Imbalance, Maker, Sim};
 use tickwork_core::book::Book;
@@ -213,6 +214,81 @@ pub unsafe extern "C" fn tw_score(ptr: *const u8, len: usize) -> *mut u8 {
             plan.written,
             plan.nodes.len(),
             tried.len()
+        );
+        answer(out.as_bytes())
+    })
+}
+
+/// Trades what one formula says for, long what ranks high and short what ranks low, and charges for
+/// it: the sums of daily returns before costs and after each, and what each takes in a year, as
+/// shares of the capital. `max_share` of 0 or less means no trading limit.
+///
+/// # Safety
+/// As [`request`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tw_costs(
+    ptr: *const u8,
+    len: usize,
+    capital: f64,
+    half_spread_bps: f64,
+    impact: f64,
+    borrow_percent: f64,
+    max_share: f64,
+) -> *mut u8 {
+    // SAFETY: the caller's contract.
+    let text = unsafe { request(ptr, len) };
+    STATE.with_borrow(|state| {
+        let Some(panel) = state.panel.as_ref() else { return failed("no panel loaded") };
+        let signals = match evaluate(panel, text) {
+            Ok((_, (_, signals))) => signals,
+            Err(e) => return failed(&e),
+        };
+        let Some(signal) = signals.first() else { return failed("no formula") };
+        let charges = Costs {
+            capital,
+            half_spread_bps,
+            impact,
+            borrow_percent,
+            max_share: (max_share > 0.0).then_some(max_share),
+            ..Costs::default()
+        };
+        let [_, _, _, close, volume, vwap] = &panel.fields;
+        let (adv, sigma) = costs::liquidity(close, volume, vwap, panel.names, charges.window);
+        let forward = score::forward_returns(close, panel.names, 1, 1);
+        let target = score::weights(signal, panel.names);
+        let book = costs::execute(&target, &forward, &adv, &sigma, panel.names, &charges);
+        // What is left after each charge in turn, day by day.
+        let less = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a - b).collect::<Vec<_>>();
+        let spread = less(&book.gross, &book.spread);
+        let impact = less(&spread, &book.impact);
+        let net = less(&impact, &book.borrow);
+        let curve = |days: &[f64]| {
+            let mut total = 0.0;
+            let sums: Vec<f64> = days
+                .iter()
+                .map(|v| {
+                    total += v;
+                    total
+                })
+                .collect();
+            list(sums, number)
+        };
+        let yearly = |days: &[f64]| number(days.iter().sum::<f64>() / days.len() as f64 * 252.0);
+        let out = format!(
+            "{{\"curve\":{{\"ideal\":{},\"spread\":{},\"impact\":{},\"net\":{}}},\"yearly\":{{\"ideal\":{},\
+             \"limit\":{},\"spread\":{},\"impact\":{},\"borrow\":{},\"net\":{}}},\"built\":{},\"traded\":{}}}",
+            curve(&book.ideal),
+            curve(&spread),
+            curve(&impact),
+            curve(&net),
+            yearly(&book.ideal),
+            yearly(&less(&book.ideal, &book.gross)),
+            yearly(&book.spread),
+            yearly(&book.impact),
+            yearly(&book.borrow),
+            yearly(&net),
+            number(book.size.iter().sum::<f64>() / book.size.len() as f64),
+            number(book.traded.iter().sum::<f64>() / book.traded.len() as f64),
         );
         answer(out.as_bytes())
     })

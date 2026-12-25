@@ -12,10 +12,10 @@ export async function engine(wasm) {
     x.tw_release(ptr, length + 4);
     return out;
   };
-  const send = (call, bytes) => {
+  const send = (call, bytes, ...rest) => {
     const ptr = x.tw_alloc(bytes.length);
     new Uint8Array(x.memory.buffer, ptr, bytes.length).set(bytes);
-    const out = take(x[call](ptr, bytes.length));
+    const out = take(x[call](ptr, bytes.length, ...rest));
     x.tw_release(ptr, bytes.length);
     return out;
   };
@@ -30,6 +30,8 @@ export async function engine(wasm) {
     panel: (bytes) => json(send("tw_panel", bytes)),
     score: (formulas) => json(send("tw_score", text(formulas.join("\n")))),
     signals: (formulas) => new Float64Array(send("tw_signals", text(formulas.join("\n"))).buffer),
+    costs: (formula, { capital = 1e6, halfSpreadBps = 5, impact = 1, borrowPercent = 0.5, maxShare = 0.05 } = {}) =>
+      json(send("tw_costs", text(formula), capital, halfSpreadBps, impact, borrowPercent, maxShare)),
     day: (seed, messages, gapUs) => x.tw_day(seed, messages, gapUs),
     replay: ({ strategy = 0, size = 200, limit = 600, back = 0, feedUs = 20, orderUs = 30, columns = 600 }) =>
       json(take(x.tw_replay(strategy, size, limit, back, feedUs, orderUs, columns))),
