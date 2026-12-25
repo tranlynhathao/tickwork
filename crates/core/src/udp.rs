@@ -1,14 +1,17 @@
 //! MoldUDP64 over real sockets: two lines that carry the same packets, a server that sends
-//! messages again, and the receiving end. [`Line`] spoils a line on purpose, for tests.
+//! messages again, and the receiving end. [`Line`] spoils a line on purpose, for tests. A line may
+//! be a multicast group on this machine, and a receiver that comes in during the day takes a
+//! picture of the book over TCP ([`crate::join`]) and reads on from there.
 
 use crate::book::Book;
 use crate::itch;
+use crate::join::{self, Listing};
 use crate::mold::{END_OF_SESSION, HEADER, HEARTBEAT, Header, Session, Stats, Store, Stream};
 use crate::refbook::RefBook;
 use crate::synth::Rng;
 use std::io::{self, ErrorKind};
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub const SESSION: Session = *b"TICKWORK01";
@@ -45,6 +48,49 @@ pub fn loopback() -> io::Result<UdpSocket> {
     socket((Ipv4Addr::LOCALHOST, 0).into())
 }
 
+/// Two multicast groups for the two lines, on ports that were free a moment ago.
+pub fn groups() -> io::Result<[SocketAddr; 2]> {
+    let free = [UdpSocket::bind("0.0.0.0:0")?, UdpSocket::bind("0.0.0.0:0")?];
+    let group = |last: u8, socket: &UdpSocket| {
+        io::Result::Ok(SocketAddr::from((Ipv4Addr::new(239, 192, 77, last), socket.local_addr()?.port())))
+    };
+    Ok([group(1, &free[0])?, group(2, &free[1])?])
+}
+
+/// A socket that has joined a multicast group on the loopback interface.
+pub fn member(group: SocketAddr) -> io::Result<UdpSocket> {
+    let SocketAddr::V4(group) = group else { return Err(ErrorKind::Unsupported.into()) };
+    let socket = socket((Ipv4Addr::UNSPECIFIED, group.port()).into())?;
+    socket.join_multicast_v4(group.ip(), &Ipv4Addr::LOCALHOST)?;
+    Ok(socket)
+}
+
+/// A socket whose multicasts stay on this machine.
+fn group_sender() -> io::Result<UdpSocket> {
+    let socket = loopback()?;
+    socket.set_multicast_loop_v4(true)?;
+    socket.set_multicast_ttl_v4(0)?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let interface = libc::in_addr { s_addr: u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets()) };
+        // SAFETY: the pointer and length describe `interface`, which outlives the call.
+        let set = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::IPPROTO_IP,
+                libc::IP_MULTICAST_IF,
+                (&raw const interface).cast(),
+                size_of::<libc::in_addr>() as libc::socklen_t,
+            )
+        };
+        if set != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(socket)
+}
+
 /// `None` when there is nothing to read.
 pub fn receive(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<Option<(usize, SocketAddr)>> {
     match socket.recv_from(buffer) {
@@ -71,14 +117,14 @@ pub fn send(socket: &UdpSocket, packet: &[u8], to: SocketAddr) -> io::Result<()>
 }
 
 /// Answers every request that is waiting on `server`, passing each reply through `line`.
-pub fn answer(server: &UdpSocket, store: &Store<'_>, line: &mut Line) -> io::Result<u64> {
+pub fn answer(server: &UdpSocket, session: Session, store: &Store<'_>, line: &mut Line) -> io::Result<u64> {
     let mut buffer = [0; 64];
     let mut reply = Vec::new();
     let mut answered = 0;
     while let Some((n, from)) = receive(server, &mut buffer)? {
         let Ok(request) = <&[u8; HEADER]>::try_from(&buffer[..n]) else { continue };
         let request = Header::from_bytes(request);
-        if request.session == SESSION
+        if request.session == session
             && store.packet(request.session, request.sequence, request.count, &mut reply) > 0
         {
             let mut failed = Ok(());
@@ -154,20 +200,36 @@ pub struct Sent {
     pub duplicated: u64,
     pub reordered: u64,
     pub answered: u64,
+    /// Pictures of the book handed out.
+    pub pictures: u64,
 }
 
-/// Sends the whole of `data` on both lines, one packet every `gap`, then says the session is over
-/// until `stop` is set. Requests are answered all along.
+/// One day's feed, and how to send it.
+pub struct Feed<'a> {
+    pub session: Session,
+    pub data: &'a [u8],
+    pub lines: [SocketAddr; 2],
+    pub faults: Faults,
+    /// Between two packets.
+    pub gap: Duration,
+    /// Where pictures of the book are asked for, if anywhere. It must not block.
+    pub pictures: Option<&'a TcpListener>,
+}
+
+/// Sends the whole of a day on both lines, then says the session is over until `stop` is set.
+/// Requests are answered all along. `progress` holds the number of messages sent so far.
 pub fn publish(
-    data: &[u8],
-    lines: [SocketAddr; 2],
+    feed: &Feed<'_>,
     server: &UdpSocket,
-    faults: Faults,
-    gap: Duration,
     stop: &AtomicBool,
+    progress: &AtomicU64,
 ) -> io::Result<Sent> {
+    let Feed { session, data, lines, faults, gap, pictures } = *feed;
     let store = Store::new(data);
-    let out = [loopback()?, loopback()?];
+    let sender = |to: SocketAddr| if to.ip().is_multicast() { group_sender() } else { loopback() };
+    let out = [sender(lines[0])?, sender(lines[1])?];
+    // The book of what has been sent, which is what a picture shows.
+    let (mut book, mut listing) = (Book::new(), Listing::default());
     let mut mischief = [Line::new(faults, 0), Line::new(faults, 1)];
     let mut replies = Line::new(Faults { drop: faults.drop, seed: faults.seed, ..Faults::default() }, 2);
     let mut sent = Sent { messages: store.len(), ..Sent::default() };
@@ -180,6 +242,19 @@ pub fn publish(
         }
         Ok(())
     };
+    let hand_out = |book: &Book, listing: &Listing, next: u64| -> io::Result<u64> {
+        let Some(listener) = pictures else { return Ok(0) };
+        let mut connection: TcpStream = match listener.accept() {
+            Ok((connection, _)) => connection,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        connection.set_nonblocking(false)?;
+        let picture = join::picture(book, listing, next);
+        // Written beside the feed, which goes on meanwhile. A receiver that hangs up loses it.
+        std::thread::spawn(move || join::serve(&mut connection, &session, &picture));
+        Ok(1)
+    };
     let start = Instant::now();
     let mut next = 1;
     while next <= store.len() && !stop.load(Ordering::Relaxed) {
@@ -187,20 +262,32 @@ pub fn publish(
         while Instant::now() < due {
             std::hint::spin_loop();
         }
-        next += u64::from(store.packet(SESSION, next, END_OF_SESSION, &mut packet));
+        let first = next;
+        next += u64::from(store.packet(session, next, END_OF_SESSION, &mut packet));
         broadcast(&packet, &mut mischief)?;
+        if pictures.is_some() {
+            for message in (first..next).filter_map(|n| store.message(n)) {
+                listing.see(message);
+                if let Ok(msg) = itch::parse(message) {
+                    book.apply(&msg);
+                }
+            }
+        }
+        progress.store(next - 1, Ordering::Release);
         sent.packets += 1;
-        sent.answered += answer(server, &store, &mut replies)?;
+        sent.answered += answer(server, session, &store, &mut replies)?;
+        sent.pictures += hand_out(&book, &listing, next)?;
     }
     let mut last = Instant::now();
     let mut turn = 0u32;
     while !stop.load(Ordering::Relaxed) {
-        sent.answered += answer(server, &store, &mut replies)?;
+        sent.answered += answer(server, session, &store, &mut replies)?;
+        sent.pictures += hand_out(&book, &listing, next)?;
         if last.elapsed() >= Duration::from_millis(1) {
             last = Instant::now();
             turn += 1;
             let count = if turn.is_multiple_of(2) { HEARTBEAT } else { END_OF_SESSION };
-            let header = Header { session: SESSION, sequence: store.len() + 1, count };
+            let header = Header { session, sequence: store.len() + 1, count };
             broadcast(&header.to_bytes(), &mut mischief)?;
         }
         std::thread::yield_now();
@@ -271,9 +358,11 @@ pub fn replay(
     let mut receiver = Receiver::new([loopback()?, loopback()?], server.local_addr()?)?;
     let lines = receiver.lines()?;
     let stop = AtomicBool::new(false);
+    let progress = AtomicU64::new(0);
+    let feed = Feed { session: SESSION, data, lines, faults, gap, pictures: None };
     let start = Instant::now();
     std::thread::scope(|s| {
-        let publisher = s.spawn(|| publish(data, lines, &server, faults, gap, &stop));
+        let publisher = s.spawn(|| publish(&feed, &server, &stop, &progress));
         let mut result = Ok(());
         while !receiver.stream.finished() {
             match receiver.poll(|_, number, message| on_message(number, message)) {
@@ -296,6 +385,97 @@ pub fn replay(
     })
 }
 
+/// What a receiver that came in late is given, in order.
+pub enum Got<'a> {
+    /// The book it starts from, and the number of the first message that book does not hold.
+    Picture(Box<Book>, u64),
+    Message(u64, &'a [u8]),
+}
+
+/// Publishes `days` one after another, each on its own session, on two multicast groups of this
+/// machine, and receives them with one receiver that joins once `join_after` messages of the first
+/// day have gone by. `on` is called with the index of the day. Every part of it gives up after
+/// `timeout`.
+pub fn follow(
+    days: &[(Session, &[u8])],
+    faults: Faults,
+    gap: Duration,
+    join_after: u64,
+    timeout: Duration,
+    mut on: impl FnMut(usize, Got<'_>),
+) -> io::Result<(Vec<Sent>, Stats)> {
+    let server = loopback()?;
+    let pictures = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    pictures.set_nonblocking(true)?;
+    let picture_at = pictures.local_addr()?;
+    let lines = groups()?;
+    let progress = AtomicU64::new(0);
+    // One flag a day: set once the receiver has read that day to its end.
+    let over: Vec<AtomicBool> = days.iter().map(|_| AtomicBool::new(false)).collect();
+    let start = Instant::now();
+    let late = |what: &str| io::Error::new(ErrorKind::TimedOut, what.to_string());
+    std::thread::scope(|s| {
+        let publisher = s.spawn(|| {
+            days.iter()
+                .zip(&over)
+                .map(|(&(session, data), over)| {
+                    let feed = Feed { session, data, lines, faults, gap, pictures: Some(&pictures) };
+                    publish(&feed, &server, over, &progress)
+                })
+                .collect::<io::Result<Vec<Sent>>>()
+        });
+        let mut receive_days = || -> io::Result<Stats> {
+            let sent_so_far = join_after.min(Store::new(days[0].1).len());
+            while progress.load(Ordering::Acquire) < sent_so_far {
+                if start.elapsed() > timeout {
+                    return Err(late("the publisher did not get there"));
+                }
+                std::thread::yield_now();
+            }
+            // Joined to the groups before the picture is asked for, so that nothing falls between.
+            let mut receiver = Receiver::new([member(lines[0])?, member(lines[1])?], server.local_addr()?)?;
+            receiver.stream = Stream::joining();
+            let fetch = std::thread::spawn(move || {
+                let mut connection = TcpStream::connect_timeout(&picture_at, timeout)?;
+                connection.set_read_timeout(Some(timeout))?;
+                join::fetch(&mut connection, 1 << 30)
+            });
+            let mut fetch = Some(fetch);
+            let mut day = 0;
+            while day < days.len() {
+                if fetch.as_ref().is_some_and(|f| f.is_finished()) {
+                    let (session, picture) = fetch.take().expect("checked").join().expect("no panic")?;
+                    let (book, next) = join::load(&picture).map_err(io::Error::other)?;
+                    if receiver.stream.session().is_some_and(|live| live != session) {
+                        return Err(io::Error::other("the picture is of another session than the feed"));
+                    }
+                    on(day, Got::Picture(Box::new(book), next));
+                    let now = receiver.start.elapsed().as_nanos() as u64;
+                    receiver.stream.start_at(now, next, |n, m| on(day, Got::Message(n, m)));
+                }
+                if receiver.poll(|_, n, m| on(day, Got::Message(n, m)))? == 0 {
+                    std::thread::yield_now();
+                }
+                if receiver.stream.session() == Some(days[day].0) && receiver.stream.finished() {
+                    over[day].store(true, Ordering::Relaxed);
+                    day += 1;
+                }
+                if start.elapsed() > timeout {
+                    let at = receiver.stream.next();
+                    return Err(late(&format!("stopped on day {day} at message {at}")));
+                }
+            }
+            Ok(receiver.stream.stats)
+        };
+        let got = receive_days();
+        for flag in &over {
+            flag.store(true, Ordering::Relaxed);
+        }
+        let sent = publisher.join().expect("the publisher does not panic")?;
+        got.map(|stats| (sent, stats))
+    })
+}
+
 /// A book fed from the network beside one read from the file, compared after every message.
 pub struct Mirror<'a> {
     file: Store<'a>,
@@ -312,6 +492,20 @@ impl<'a> Mirror<'a> {
             from_network: Book::new(),
             messages: 0,
         }
+    }
+
+    /// Takes the book a picture showed, the first message it lacks being `next`: the file is read up
+    /// to there and the two books are compared whole.
+    pub fn join(&mut self, book: Book, next: u64) -> Result<(), String> {
+        for number in self.messages + 1..next {
+            let written = self.file.message(number).ok_or(format!("no message {number} in the file"))?;
+            if let Ok(msg) = itch::parse(written) {
+                self.from_file.apply(&msg);
+            }
+        }
+        self.messages = next - 1;
+        self.from_network = book;
+        self.from_file.compare(&self.from_network).map_err(|e| format!("on joining at {next}: {e}"))
     }
 
     pub fn apply(&mut self, number: u64, message: &[u8]) -> Result<(), String> {
