@@ -117,16 +117,19 @@ function market(tw) {
       g.fillText(elapsed(run.time[column]), i === 0 ? PAD.left : i === 4 ? w - PAD.right : x(column), h - 7);
     }
 
-    // Others' trades, small rings.
-    g.strokeStyle = css("--ink");
-    g.lineWidth = 1;
-    g.globalAlpha = 0.45;
-    for (const [column, p, , n] of run.trades) {
-      g.beginPath();
-      g.arc(x(column), y(p), Math.min(4, 1 + Math.sqrt(n) / 16), 0, 7);
-      g.stroke();
+    // Others' trades, faint rings; a narrow screen has no room for them.
+    const narrow = w < 600;
+    if (!narrow) {
+      g.strokeStyle = css("--ink");
+      g.lineWidth = 0.8;
+      g.globalAlpha = 0.28;
+      for (const [column, p, , n] of run.trades) {
+        g.beginPath();
+        g.arc(x(column), y(p), Math.min(3.5, 0.8 + Math.sqrt(n) / 20), 0, 7);
+        g.stroke();
+      }
+      g.globalAlpha = 1;
     }
-    g.globalAlpha = 1;
 
     // Our orders while they wait: a line at their price.
     for (const pass of [[css("--paper"), 6], [css("--ours"), 3]]) {
@@ -148,10 +151,10 @@ function market(tw) {
     });
     for (const d of run.dots) {
       g.beginPath();
-      g.arc(d.x, d.y, 4.5, 0, 7);
+      g.arc(d.x, d.y, narrow ? 2.8 : 4.5, 0, 7);
       g.fillStyle = css("--ours");
       g.fill();
-      g.lineWidth = 1.5;
+      g.lineWidth = narrow ? 0.8 : 1.5;
       g.strokeStyle = css("--paper");
       g.stroke();
     }
@@ -200,7 +203,7 @@ function market(tw) {
         const behind = Math.max(0, waiting(at, p) - ahead);
         words.append(el("strong", "", `${verb} ${shares(left)} at ${price(p)}`),
           el("small", "", ahead ? `${shares(ahead)} shares are ahead of us and trade first.` : "Nobody is ahead: we are next."));
-        const shown = Math.min(behind, 1500);
+        const shown = Math.min(behind, innerWidth < 600 ? 500 : 1500);
         people.append(el("em", "", "front"), ...blocks(ahead, ""), ...blocks(left, "us"), ...blocks(shown, "behind"),
           el("em", "", behind > shown ? `+${shares(behind - shown)}` : "back"));
       }
@@ -360,9 +363,11 @@ function research(tw, size) {
     } else {
       const sharpe = report.sharpe_day * Math.sqrt(252);
       const sure = report.deflated * 100;
+      // A probability this close to one is not certainty, and is not written as if it were.
+      const chance = sure > 99 ? "over 99%" : `${sure.toFixed(0)}%`;
       const meaning = sure >= 95 ? "unlikely to be luck" : sure >= 50 ? "could well be luck" : "nothing but luck so far";
       $("verdict").textContent =
-        `Sharpe ratio ${sharpe.toFixed(2)} a year before costs. Counting your ${tries}, the chance it is real is ${sure.toFixed(0)}%: ${meaning}.`;
+        `Sharpe ratio ${sharpe.toFixed(2)} a year before costs. Counting your ${tries}, the chance it is real is ${chance}: ${meaning}.`;
     }
     const value = (v, places) => (v === null ? "none" : v.toFixed(places));
     $("detail").textContent =

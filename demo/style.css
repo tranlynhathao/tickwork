@@ -36,6 +36,7 @@ button:hover { border-color: var(--soft); }
 i.line { height: .22rem; vertical-align: 3px; background: var(--ours); }
 i.dot { width: .7rem; border-radius: 50%; background: var(--ours); }
 i.tick { width: .45rem; height: .45rem; border: 1.5px solid var(--ink); border-radius: 50%; }
+@media (max-width: 40rem) { .key .others { display: none; } }
 .now, .what-if, #research { margin-top: 2.75rem; }
 .queue { display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); gap: .25rem 1.25rem; align-items: center;
   padding: .7rem 0; border-top: 1px solid var(--line); }
