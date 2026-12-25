@@ -98,11 +98,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: uv sync --extra paper
       - run: uv run tickwork paper check --out paper101.csv
+      - name: A report on made-up bars, for the examples and for the paper's formulas
+        run: |
+          mkdir -p reports
+          uv run tickwork sample bars.parquet
+          uv run tickwork report bars.parquet --ledger examples.jsonl --out reports/examples.html | tee reports/examples.txt
+          uv run tickwork report bars.parquet --paper --ledger paper.jsonl --out reports/paper.html | tee reports/paper.txt
       - if: always()
         uses: actions/upload-artifact@v7
         with:
           name: paper101
-          path: paper101.csv
+          path: |
+            paper101.csv
+            reports
 
   speed:
     runs-on: ubuntu-latest
