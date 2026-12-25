@@ -1,0 +1,4 @@
+$ tickwork report bars.parquet          # the ten examples, 5 basis points
+walk-forward Sharpe 0.57 before costs, -2.09 after; probability of backtest overfitting 0%; 13 trials
+$ tickwork report bars.parquet --paper  # the 82 formulas of the paper
+walk-forward Sharpe 0.99 before costs, -2.13 after; probability of backtest overfitting 3%; 83 trials
