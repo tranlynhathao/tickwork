@@ -49,7 +49,9 @@ def _score(args, panel: data.Panel, formulas: list[str]) -> None:
 
 def _report(args) -> None:
     panel = data.load(args.data)
-    formulas = list(paper.formulas().values()) if args.paper else args.formula or list(EXAMPLES.values())
+    # The paper's formulas are WorldQuant's: the page gives their numbers, not their text.
+    named = paper.formulas() if args.paper else None
+    formulas = list(named.values()) if named else args.formula or list(EXAMPLES.values())
     settings = reporting.Settings(
         delay=args.delay,
         cost_bps=args.cost_bps,
@@ -58,7 +60,8 @@ def _report(args) -> None:
         method=args.method,
         neutralize=not args.no_neutralize,
     )
-    found = reporting.study(panel, formulas, settings, research.Ledger(args.ledger), _fingerprint(panel))
+    ledger, key = research.Ledger(args.ledger), _fingerprint(panel)
+    found = reporting.study(panel, formulas, settings, ledger, key, list(named) if named else None)
     Path(args.out).write_text(reporting.render(found), encoding="utf-8")
     main = found["methods"][args.method]
     line = f"walk-forward Sharpe {main['gross_sharpe']:.2f} before costs, {main['net_sharpe']:.2f} after"

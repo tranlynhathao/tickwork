@@ -5,6 +5,7 @@ import pytest
 
 import tickwork
 from tickwork import cli, data, research
+from tickwork import report as reporting
 
 
 def test_a_signal_that_knows_the_future_scores_one():
@@ -162,3 +163,13 @@ def test_the_report_command_writes_a_page(tmp_path, monkeypatch, capsys):
     assert "13 trials" in capsys.readouterr().out
     assert "probability of backtest overfitting" in page and "group mean taken out" in page
     assert page.count("<svg") == 2 and "nan" not in page.lower()
+
+
+def test_a_report_by_name_does_not_print_the_formulas(tmp_path):
+    panel = data.synthetic(seed=1, days=300, names=20)
+    formulas = ["rank(-delta(close, 5))", "rank(volume / adv20)"]
+    ledger = research.Ledger(str(tmp_path / "tried"))
+    found = reporting.study(panel, formulas, reporting.Settings(), ledger, "key", ["first", "second"])
+    page = reporting.render(found)
+    assert "first" in page and "second" in page
+    assert not any(f in page for f in formulas) and "delta(" not in page

@@ -150,9 +150,9 @@ def annual_sharpe(returns: np.ndarray) -> float:
 
 
 METHODS = {
-    "ic": "weigh each formula by its mean information coefficient",
-    "ridge": "mean and covariance of the formulas' returns, shrunk",
-    "equal": "weigh every formula the same",
+    "ic": "by information coefficient",
+    "ridge": "by mean and covariance of returns",
+    "equal": "all the same",
 }
 
 

@@ -22,20 +22,28 @@ class Settings:
     blocks: int = 16
 
 
-def study(panel: Panel, formulas: list[str], settings: Settings, ledger: research.Ledger, key: str) -> dict:
-    """Every number the report shows."""
+def study(
+    panel: Panel,
+    formulas: list[str],
+    settings: Settings,
+    ledger: research.Ledger,
+    key: str,
+    names: list[str] | None = None,
+) -> dict:
+    """Every number the report shows. With ``names``, the page calls the formulas by them and does not
+    print their text."""
     signals = tickwork.Plan(formulas).evaluate(panel.fields())
     neutral = settings.neutralize and panel.groups is not None
     if neutral:
         signals = [research.neutralize(s, panel.groups) for s in signals]
     close, delay, cost = panel.close, settings.delay, settings.cost_bps
     rows, daily = [], []
-    for formula, signal in zip(formulas, signals, strict=True):
+    for label, formula, signal in zip(names or formulas, formulas, signals, strict=True):
         r = research.report(signal, close, delay)
         p = research.portfolio(research.weights(signal), close, delay, cost)
         ledger.add(key, formula, r["sharpe_day"])
         daily.append(p["net"])
-        rows.append({"formula": formula, **r, "net_sharpe": research.annual_sharpe(p["net"]), "gross": p["gross"]})
+        rows.append({"formula": label, **r, "net_sharpe": research.annual_sharpe(p["net"])})
 
     methods = {}
     for method in research.METHODS:
@@ -64,10 +72,10 @@ def study(panel: Panel, formulas: list[str], settings: Settings, ledger: researc
     overfit = None
     if len(formulas) > 1:
         overfit = research.probability_of_overfitting(np.column_stack(daily), settings.blocks)
-    days, names = close.shape
+    days, instruments = close.shape
     return {
         "days": days,
-        "names": names,
+        "names": instruments,
         "from": str(panel.dates[0])[:10],
         "to": str(panel.dates[-1])[:10],
         "neutral": neutral,
@@ -210,7 +218,7 @@ the best Sharpe ratio after costs on that half is looked up on the other half. I
 happened. A signal of one day is traded {s.delay} day later; long what ranks high, short what ranks low, one unit in all;
 {neutral}.</p>
 {_curves(lines, first, found["to"])}
-<div class="wide"><table><tr><th>Way of combining</th><th>Sharpe before costs</th><th>after costs</th><th>turnover a day</th><th>real after {trials} trials</th></tr>{methods}</table></div>
+<div class="wide"><table><tr><th>Formulas weighed</th><th>Sharpe before costs</th><th>after costs</th><th>turnover a day</th><th>real after {trials} trials</th></tr>{methods}</table></div>
 {overfit}
 <h2>Each formula on all the days</h2>
 <p class="soft">On the whole sample, so these flatter: nothing here was chosen without seeing the days it is measured on.</p>
