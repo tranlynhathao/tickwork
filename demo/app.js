@@ -284,6 +284,7 @@ function market(tw) {
 }
 
 const dollars = (v) => `${v < 0 ? "−" : "+"}$${Math.abs(Math.round(v)).toLocaleString("en-US")}`;
+const unsigned = (v) => dollars(v).replace("+", "");
 const short = (v) => `${v < 0 ? "−" : ""}$${Math.abs(v).toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 })}`;
 
 function research(tw, size) {
@@ -382,10 +383,10 @@ function research(tw, size) {
     if (year.ideal <= 0)
       return `This rule loses money even before costs: ${dollars(year.ideal)} a year on ${of}. Trading it, you end up with ${dollars(year.net)}.`;
     if (year.net > 0)
-      return `It survives the costs: ${dollars(year.ideal)} a year on ${of} before them, ${dollars(year.net)} after.`;
+      return `It survives the costs: ${unsigned(year.ideal)} a year on ${of} before them, ${unsigned(year.net)} after.`;
     const times = paid / year.ideal;
     const more = times >= 2 ? `, ${times.toFixed(0)} times what it made` : "";
-    return `The costs ate the profit. On ${of} the rule made ${dollars(year.ideal)} a year, trading it cost $${Math.round(paid).toLocaleString("en-US")}${more}, and you end up with ${dollars(year.net)}.`;
+    return `The costs ate the profit. On ${of} the rule made ${unsigned(year.ideal)} a year, trading it cost ${unsigned(paid)}${more}, and you end up with ${dollars(year.net)}.`;
   }
 
   function fail(message) {
@@ -425,9 +426,10 @@ function research(tw, size) {
     const sure = report.deflated * 100;
     // A probability this close to one is not certainty, and is not written as if it were.
     const chance = sure > 99 ? "over 99%" : `${sure.toFixed(0)}%`;
-    const meaning = sure >= 95 ? "unlikely to be luck" : sure >= 50 ? "could well be luck" : "nothing but luck so far";
+    const meaning = sure >= 95 ? "Probably not" : sure >= 50 ? "It could well be" : "So far it cannot be told from luck";
+    const sharpe = (report.sharpe_day * Math.sqrt(252)).toFixed(2);
     $("luck").textContent =
-      `Before costs its Sharpe ratio is ${(report.sharpe_day * Math.sqrt(252)).toFixed(2)} a year. Counting your ${tries}, the chance that this is real is ${chance}: ${meaning}.`;
+      `Is the profit before costs just luck? ${meaning}: counting your ${tries}, the chance it is real is ${chance} (Sharpe ratio ${sharpe} a year).`;
     const value = (v, places) => (v === null ? "none" : v.toFixed(places));
     $("detail").textContent =
       `Information coefficient ${value(report.ic, 4)} (t = ${value(report.ic_t, 1)}); after 1, 2, 5 and 10 days: ` +
