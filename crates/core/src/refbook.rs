@@ -83,6 +83,13 @@ impl RefBook {
         self.orders.get(&id).map(|&(l, sell, p)| (l, if sell { Side::Sell } else { Side::Buy }, p))
     }
 
+    /// The best price of one side.
+    pub fn best(&self, locate: u16, side: Side) -> Option<Price> {
+        let sell = side == Side::Sell;
+        let mut range = self.queues.range((locate, sell, 0)..=(locate, sell, Price::MAX));
+        if sell { range.next() } else { range.next_back() }.map(|(place, _)| place.2)
+    }
+
     /// Prices of one side, the best first.
     pub fn prices(&self, locate: u16, side: Side) -> Vec<Price> {
         let sell = side == Side::Sell;

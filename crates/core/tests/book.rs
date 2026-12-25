@@ -107,3 +107,18 @@ fn every_kind_of_message_survives_a_round_trip() {
     assert_eq!(read, bodies.map(|body| Message { header, body }));
     assert_eq!(itch::messages(&data[..data.len() - 1]).last(), Some(Err(itch::Error::Truncated)));
 }
+
+#[test]
+fn reading_ahead_changes_nothing() {
+    let data = generate(Day { seed: 9, instruments: 30, messages: 100_000, ..Day::default() });
+    // A short run too: fewer messages than are read ahead.
+    for count in [0, 1, 5, 13, usize::MAX] {
+        let messages = || itch::messages(&data).map(Result::unwrap).take(count);
+        let (mut one, mut all) = (Book::new(), Book::new());
+        let want: Vec<_> = messages().map(|m| one.apply(&m)).collect();
+        let mut got = Vec::new();
+        all.apply_all(messages(), |_, _, effect| got.push(effect));
+        assert_eq!(got, want, "{count} messages");
+        assert_eq!((one.len(), one.anomalies), (all.len(), all.anomalies));
+    }
+}

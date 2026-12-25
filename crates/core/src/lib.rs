@@ -4,6 +4,7 @@ pub mod backtest;
 pub mod book;
 pub mod desk;
 pub mod hist;
+mod index;
 pub mod itch;
 pub mod join;
 pub mod live;
