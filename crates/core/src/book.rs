@@ -258,6 +258,16 @@ impl Book {
         self.instruments.iter().enumerate().filter(listed).map(|(locate, _)| locate as u16)
     }
 
+    /// How many levels one side has, how many of them are better than `price`, and whether that price
+    /// has one.
+    pub fn standing(&self, locate: u16, side: Side, price: Price) -> (usize, usize, bool) {
+        let levels = self.instruments[locate as usize].side(side);
+        match find(levels, side, price) {
+            Ok(at) => (levels.len(), levels.len() - at - 1, true),
+            Err(at) => (levels.len(), levels.len() - at, false),
+        }
+    }
+
     /// Levels of one side, the best first.
     pub fn levels(&self, locate: u16, side: Side) -> impl Iterator<Item = LevelView> + '_ {
         self.instruments[locate as usize].side(side).iter().rev().map(view)

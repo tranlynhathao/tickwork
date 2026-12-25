@@ -5,13 +5,17 @@
 //! first difference.
 //!
 //! `verify FILE|- --speed`: the book alone. Times reading the messages, and then reading them into the
-//! book, without the time spent waiting for the input.
+//! book, without the time spent waiting for the input. With `PERF_CTL` and `PERF_ACK` naming the two
+//! pipes of `perf --control fifo:`, the counters run only while messages go into the book.
+//!
+//! `verify FILE|- --shape`: what the day asks of a book: the kinds of message, how deep the changes
+//! fall, how the work spreads over instruments, and how old the orders are that messages name.
 //!
 //! A run that succeeds prints counts and times only. A difference is printed to standard error with the
 //! orders concerned.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use tickwork_core::book::Book;
@@ -127,7 +131,164 @@ fn compare(input: &mut dyn Read, every: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// Turns `perf`'s counters on and off, if it asked to be told.
+struct Counters(Option<(File, BufReader<File>)>);
+
+impl Counters {
+    fn from_env() -> Result<Counters, String> {
+        let (Ok(ctl), Ok(ack)) = (std::env::var("PERF_CTL"), std::env::var("PERF_ACK")) else {
+            return Ok(Counters(None));
+        };
+        let ctl = File::options().write(true).open(ctl).map_err(|e| format!("PERF_CTL: {e}"))?;
+        let ack = File::open(ack).map_err(|e| format!("PERF_ACK: {e}"))?;
+        Ok(Counters(Some((ctl, BufReader::new(ack)))))
+    }
+
+    fn tell(&mut self, word: &str) -> Result<(), String> {
+        if let Some((ctl, ack)) = &mut self.0 {
+            ctl.write_all(word.as_bytes()).map_err(|e| format!("perf: {e}"))?;
+            let mut answer = String::new();
+            ack.read_line(&mut answer).map_err(|e| format!("perf: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// Counts in classes that grow by eights: 0, 1 to 7, 8 to 63 and so on.
+#[derive(Default)]
+struct Spread {
+    classes: [u64; 12],
+    sum: u64,
+    count: u64,
+}
+
+impl Spread {
+    fn add(&mut self, v: u64) {
+        let class = if v == 0 { 0 } else { 1 + v.ilog2() as usize / 3 };
+        self.classes[class.min(11)] += 1;
+        self.sum += v;
+        self.count += 1;
+    }
+
+    fn print(&self, what: &str) {
+        let share = |n: u64| 100.0 * n as f64 / self.count.max(1) as f64;
+        let mean = self.sum as f64 / self.count.max(1) as f64;
+        print!("{what}: mean {mean:.1}; 0: {:.1}%", share(self.classes[0]));
+        for (i, &n) in self.classes.iter().enumerate().skip(1).filter(|(_, n)| **n > 0) {
+            print!(", {} to {}: {:.1}%", 1u64 << (3 * (i - 1)), (1u64 << (3 * i)) - 1, share(n));
+        }
+        println!();
+    }
+}
+
+fn shape(input: &mut dyn Read) -> Result<(), String> {
+    let mut book = Book::new();
+    let mut day = Day::new();
+    let mut kinds = [0u64; 7];
+    let mut per_instrument = vec![0u64; 1 << 16];
+    let (mut depth, mut better, mut age) = (Spread::default(), Spread::default(), Spread::default());
+    let (mut made, mut gone, mut moved) = (0u64, 0u64, 0u64);
+    let (mut newest, mut steps) = (0u64, Spread::default());
+    let (mut resting, mut samples) = (0u64, 0u64);
+    let bytes = pieces(input, |piece| {
+        for item in itch::messages(piece) {
+            let Ok(msg) = item else {
+                day.unreadable += 1;
+                continue;
+            };
+            day.see(&msg);
+            let locate = msg.header.locate;
+            // What the message names, and where it lands, before the book changes.
+            let (kind, named, new) = match msg.body {
+                itch::Body::Add { order, side, price, .. } => (0, None, Some((order, locate, side, price))),
+                itch::Body::Executed { order, .. } | itch::Body::ExecutedWithPrice { order, .. } => {
+                    (1, Some(order), None)
+                }
+                itch::Body::Cancel { order, .. } => (2, Some(order), None),
+                itch::Body::Delete { order } => (3, Some(order), None),
+                itch::Body::Replace { old, new, price, .. } => {
+                    let new = book.order(old).map(|(l, side, _, _)| (new, l, side, price));
+                    (4, Some(old), new)
+                }
+                itch::Body::Directory { .. } => (5, None, None),
+                _ => (6, None, None),
+            };
+            kinds[kind] += 1;
+            if kind < 5 {
+                per_instrument[usize::from(locate)] += 1;
+            }
+            if let Some(id) = named {
+                age.add(newest.saturating_sub(id));
+                if let Some((l, side, price, _)) = book.order(id) {
+                    let (levels, ahead, _) = book.standing(l, side, price);
+                    depth.add(levels as u64);
+                    better.add(ahead as u64);
+                }
+            }
+            if let Some((id, l, side, price)) = new {
+                let (levels, ahead, there) = book.standing(l, side, price);
+                depth.add(levels as u64);
+                better.add(ahead as u64);
+                if !there {
+                    made += 1;
+                    moved += ahead as u64;
+                }
+                steps.add(id.saturating_sub(newest));
+                newest = newest.max(id);
+                day.ordered[usize::from(l)] = true;
+            }
+            let effect = book.apply(&msg);
+            if let Some(r) = effect.removed
+                && r.gone
+                && book.level(r.locate, r.side, r.price).is_none()
+            {
+                gone += 1;
+                moved += book.standing(r.locate, r.side, r.price).1 as u64;
+            }
+            day.peak = day.peak.max(book.len());
+            if day.count.is_multiple_of(100_000) {
+                resting += book.len() as u64;
+                samples += 1;
+            }
+        }
+        Ok(())
+    })?;
+    day.print(bytes);
+    let messages = day.count.max(1) as f64;
+    let names = ["add", "execute", "cancel", "delete", "replace", "directory", "other"];
+    let mix: Vec<String> =
+        names.iter().zip(kinds).map(|(n, k)| format!("{n} {:.1}%", 100.0 * k as f64 / messages)).collect();
+    println!("kinds: {}", mix.join(", "));
+    println!("orders resting on average {:.0}", resting as f64 / samples.max(1) as f64);
+    per_instrument.retain(|&n| n > 0);
+    per_instrument.sort_unstable_by(|a, b| b.cmp(a));
+    let all: u64 = per_instrument.iter().sum();
+    let top = |share: f64| {
+        let n = ((per_instrument.len() as f64 * share).ceil() as usize).max(1);
+        100.0 * per_instrument.iter().take(n).sum::<u64>() as f64 / all.max(1) as f64
+    };
+    println!(
+        "of {} instruments, the busiest 1% take {:.0}% of the book messages, 10% take {:.0}%, half take {:.0}%",
+        per_instrument.len(),
+        top(0.01),
+        top(0.1),
+        top(0.5)
+    );
+    depth.print("levels on the side a message touches");
+    better.print("levels better than the one it touches");
+    println!(
+        "a level is made or emptied {:.3} times a message, with {:.1} levels moved each time",
+        (made + gone) as f64 / messages,
+        moved as f64 / (made + gone).max(1) as f64
+    );
+    age.print("orders numbered since the one a message names");
+    steps.print("step from one new order number to the next");
+    println!("highest order number {newest}");
+    Ok(())
+}
+
 fn speed(input: &mut dyn Read) -> Result<(), String> {
+    let mut counters = Counters::from_env()?;
     let mut book = Book::new();
     let mut day = Day::new();
     let (mut reading, mut booking) = (Duration::ZERO, Duration::ZERO);
@@ -138,11 +299,13 @@ fn speed(input: &mut dyn Read) -> Result<(), String> {
             std::hint::black_box(&item);
         }
         reading += t.elapsed();
+        counters.tell("enable\n")?;
         let t = Instant::now();
         for msg in itch::messages(piece).flatten() {
             std::hint::black_box(book.apply(&msg));
         }
         booking += t.elapsed();
+        counters.tell("disable\n")?;
         // Counted outside the timed passes.
         for item in itch::messages(piece) {
             match item {
@@ -181,7 +344,7 @@ fn peak_memory() -> Option<String> {
 
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let path = args.next().ok_or("usage: verify FILE|- [--every N | --speed]")?;
+    let path = args.next().ok_or("usage: verify FILE|- [--every N | --speed | --shape]")?;
     let mut input: Box<dyn Read> = if path == "-" {
         Box::new(std::io::stdin().lock())
     } else {
@@ -189,9 +352,10 @@ fn run() -> Result<(), String> {
     };
     match (args.next().as_deref(), args.next()) {
         (Some("--speed"), None) => speed(&mut input)?,
+        (Some("--shape"), None) => shape(&mut input)?,
         (Some("--every"), Some(n)) => compare(&mut input, n.parse().map_err(|e| format!("--every: {e}"))?)?,
         (None, _) => compare(&mut input, 1_000_000)?,
-        _ => return Err("usage: verify FILE|- [--every N | --speed]".into()),
+        _ => return Err("usage: verify FILE|- [--every N | --speed | --shape]".into()),
     }
     if let Some(line) = peak_memory() {
         println!("{line}");

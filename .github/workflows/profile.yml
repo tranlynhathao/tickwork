@@ -1,0 +1,65 @@
+# Where the time goes when a real day is read into the books, on a runner that counts in hardware
+# (the x86 ones do not). The day goes away with the runner; only counts, times and lines of this
+# repository's source are printed.
+name: profile
+
+on:
+  push:
+    branches: [r1-slow]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FILE: 01302019.NASDAQ_ITCH50.gz
+  CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+
+jobs:
+  profile:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --bin verify
+      - name: perf
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" >/dev/null
+          sudo sysctl -qw kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          lscpu | grep -E '^(Model name|CPU\(s\)|L1d|L2|L3)' | tr -s ' ' | tee profile.txt
+      - name: Download the day
+        run: |
+          curl -sS --fail --retry 3 -o "$RUNNER_TEMP/day.gz" "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/$FILE"
+      - name: Shape of the day
+        run: |
+          echo '$ gunzip -c day.gz | verify - --shape' | tee -a profile.txt
+          gunzip -c "$RUNNER_TEMP/day.gz" | target/release/verify - --shape | tee -a profile.txt
+      - name: Counters while messages go into the book
+        run: |
+          mkfifo ctl ack
+          export PERF_CTL=ctl PERF_ACK=ack
+          events=cycles:u,instructions:u,l1d_cache_refill:u,l2d_cache_refill:u,ll_cache_miss_rd:u,dtlb_walk:u
+          echo "\$ gunzip -c day.gz | perf stat -e $events -- verify - --speed" | tee -a profile.txt
+          gunzip -c "$RUNNER_TEMP/day.gz" \
+            | perf stat -D -1 --control fifo:ctl,ack -e "$events" -o stat.txt -- target/release/verify - --speed \
+            | tee -a profile.txt
+          cat stat.txt | tee -a profile.txt
+      - name: Lines the cycles and the misses fall on
+        run: |
+          export PERF_CTL=ctl PERF_ACK=ack
+          for event in cycles:u ll_cache_miss_rd:u; do
+            gunzip -c "$RUNNER_TEMP/day.gz" \
+              | perf record -D -1 --control fifo:ctl,ack -e "$event" -o perf.data -- target/release/verify - --speed >/dev/null
+            echo "== $event by source line" | tee -a profile.txt
+            perf report -i perf.data --sort srcline --stdio 2>/dev/null | grep -v '^#' | grep . | head -40 | tee -a profile.txt
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: profile
+          path: profile.txt
