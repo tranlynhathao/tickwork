@@ -1,12 +1,16 @@
 input: generated: seed 1, 500 instruments; 3000502 messages, 95067617 bytes
 threads: threads pinned with sched_setaffinity
-clock step: 20 ns
-parse: 86.2 M messages/s best of 7, 84.4 median
-parse and book: 10.8 M messages/s best of 7, 10.7 median
+clock step: 10 ns
+tick to order: 258168 orders, one trader on each of 500 instruments
+parse: 94.5 M messages/s best of 7, 94.2 median
+parse and book: 14.9 M messages/s best of 7, 14.1 median
 
 what,messages,p50_ns,p99_ns,p999_ns,max_ns
-one message, one thread,3000502,120,403,1647,105367
-queue at 500000 messages/s,3000502,327,5503,1212415,1804283
-queue at 2000000 messages/s,3000502,235,4653055,7602175,7779572
+one message one thread,3000502,91,403,1263,37927
+queue at 500000 messages/s,3000502,197,1775,9087,850161
+queue at 2000000 messages/s,3000502,177,1933311,4653055,4665229
+tick to order one thread,134956,120,1295,4159,41473
+tick to order queues at 500000 messages/s,134956,263,38911,172031,244200
+tick to order queues at 2000000 messages/s,134956,221,3080191,3158856,3158856
 CPU(s):                                  4
-Model name:                              AMD EPYC 9V74 80-Core Processor
+Model name:                              AMD EPYC 9V45 96-Core Processor
