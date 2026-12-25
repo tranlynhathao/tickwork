@@ -1,13 +1,24 @@
-"use strict";
+import { engine } from "./engine.js";
+
+// The day the page replays, and the formulas offered first. tests/wasm_expected.py uses the same day.
+const DAY = { seed: 11, messages: 12_000, gapUs: 20_000 };
+const EXAMPLES = {
+  "5-day reversal": "rank(-delta(close, 5))",
+  "reversal on volume": "rank(-delta(close, 3)) * rank(volume / adv20)",
+  "gap to average price": "rank((vwap - close) / close)",
+  "close within the range": "rank((close - low) / (high - low))",
+  "smoothed reversal": "-decay_linear(returns, 8)",
+  "price with volume": "-correlation(rank(close), rank(volume), 10)",
+  "recent high": "ts_argmax(close, 20) / 20",
+  momentum: "scale(mean(returns, 20) / stddev(returns, 20))",
+  "calm stocks": "rank(-stddev(returns, 30))",
+};
+
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const dollars = (v) => (v / 1e4).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const price = (p) => (p / 1e4).toFixed(2);
-const clock = (ns) => {
-  const s = ns / 1e9;
-  const two = (v) => String(Math.floor(v)).padStart(2, "0");
-  return `${two(s / 3600)}:${two((s / 60) % 60)}:${(s % 60).toFixed(3).padStart(6, "0")}`;
-};
+const price = (p) => `$${(p / 1e4).toFixed(2)}`;
+const shares = (n) => n.toLocaleString("en-US");
+const money = (v) => `${v < 0 ? "−" : "+"}$${Math.abs(v / 1e4).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const el = (tag, className, text) => {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -15,46 +26,196 @@ const el = (tag, className, text) => {
   return node;
 };
 
-function replay(day) {
-  const seek = $("seek");
-  seek.max = day.frames.length - 1;
-  let at = 0, timer = null;
+// Sizes a canvas for the screen's pixels and returns a context that draws in CSS pixels.
+function surface(canvas) {
+  const ratio = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = Math.round(w * ratio);
+  canvas.height = Math.round(h * ratio);
+  const g = canvas.getContext("2d");
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  g.font = "12px system-ui, sans-serif";
+  return { g, w, h };
+}
 
-  function level(side, [at_price, shares], mine, scale) {
-    const row = el("li", side);
-    const bar = el("div", "bar");
-    const size = el("span");
-    size.style.width = `${(100 * shares) / scale}%`;
-    bar.append(size);
-    let note = String(shares);
-    for (const [, p, left, ahead] of mine) {
-      if (p !== at_price) continue;
-      const own = el("span", "mine");
-      own.style.left = `${Math.min((100 * ahead) / scale, 98)}%`;
-      own.style.width = `${(100 * left) / scale}%`;
-      own.title = `our ${left} shares, ${ahead} ahead`;
-      bar.append(own);
-      note = `${ahead} ahead · ${shares}`;
-    }
-    row.append(el("b", "", price(at_price)), bar, el("em", "", note));
-    return row;
+const PAD = { left: 8, right: 56, top: 10, bottom: 24 };
+
+function market(tw) {
+  const canvas = $("heat"), seek = $("seek");
+  let run, at = 0, timer = null, view, picture;
+
+  const columns = () => run.time.length;
+  const elapsed = (ns) => {
+    const s = Math.max(0, (ns - run.time[0]) / 1e9);
+    return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  };
+  const orderAt = (column, side) => run.byColumn[column].find((r) => r[0] === side);
+  const waiting = (column, p) => Math.abs(run.grid[column * run.rows + (p - run.low) / run.tick] || 0);
+
+  function replay() {
+    const [strategy, back] = document.querySelector("input[name=style]:checked").value.split(" ").map(Number);
+    const orderUs = Number(document.querySelector("input[name=delay]:checked").value);
+    const start = performance.now();
+    run = tw.replay({ strategy, back, orderUs, size: strategy ? 100 : 200, limit: strategy ? 500 : 600 });
+    const took = performance.now() - start;
+    run.byColumn = run.time.map(() => []);
+    run.resting.forEach(([x, ...order]) => run.byColumn[x].push(order));
+    seek.max = columns() - 1;
+    paint();
+    const filled = run.fills.reduce((n, f) => n + f[3], 0);
+    const position = run.position.at(-1);
+    const holding = position === 0 ? "nothing" : `${shares(Math.abs(position))} shares ${position > 0 ? "long" : "short"}`;
+    $("outcome").textContent = run.fills.length
+      ? `${run.fills.length} trades of ours, ${shares(filled)} shares. Holding ${holding} at the end, the day came to ${money(run.value)} after fees.`
+      : "Not one of our orders traded.";
+    $("outcome").title = `${shares(DAY.messages)} messages replayed in ${took.toFixed(0)} ms in this browser`;
+  }
+
+  // The bands, one pixel per column and price, drawn once and stretched.
+  function paint() {
+    picture = document.createElement("canvas");
+    picture.width = columns();
+    picture.height = run.rows;
+    const g = picture.getContext("2d");
+    const image = g.createImageData(columns(), run.rows);
+    const rgb = (name) => css(name).match(/\w\w/g).map((h) => parseInt(h, 16));
+    const colour = { 1: rgb("--bid"), [-1]: rgb("--ask") };
+    const sizes = run.grid.filter((v) => v).map(Math.abs).sort((a, b) => a - b);
+    const full = sizes[Math.floor(sizes.length * 0.97)] || 1;
+    run.grid.forEach((v, i) => {
+      if (!v) return;
+      const x = Math.floor(i / run.rows), y = run.rows - 1 - (i % run.rows);
+      const k = (y * columns() + x) * 4;
+      image.data.set(colour[Math.sign(v)], k);
+      image.data[k + 3] = 30 + 200 * Math.min(1, Math.abs(v) / full);
+    });
+    g.putImageData(image, 0, 0);
+    draw();
   }
 
   function draw() {
-    const [time, bids, asks, resting, position, cash, fills] = day.frames[at];
-    const scale = Math.max(1, ...bids.map((l) => l[1]), ...asks.map((l) => l[1])) * 1.1;
-    const rows = [...asks].reverse().map((l) => level("ask", l, resting.filter((r) => r[0] < 0), scale));
-    rows.push(el("li", "gap"), ...bids.map((l) => level("bid", l, resting.filter((r) => r[0] > 0), scale)));
-    $("ladder").replaceChildren(...rows);
-    $("time").textContent = clock(time);
-    $("position").textContent = `${position} sh`;
-    const mid = bids.length && asks.length ? (bids[0][0] + asks[0][0]) / 2 : 0;
-    $("value").textContent = mid || !position ? `$${dollars(cash + position * mid)}` : "–";
-    $("count").textContent = fills;
-    const latest = day.fills.slice(Math.max(0, fills - 8), fills).reverse();
-    $("fills").replaceChildren(...latest.map(([t, , side, p, shares, passive]) =>
-      el("li", "", `${side > 0 ? "bought" : "sold"} ${shares} at ${price(p)} · ${passive ? "resting" : "taking"} · ${clock(t)}`)));
+    view = surface(canvas);
+    const { g, w, h } = view;
+    const width = w - PAD.left - PAD.right, height = h - PAD.top - PAD.bottom;
+    const step = width / columns(), row = height / run.rows;
+    const x = (column) => PAD.left + (column + 0.5) * step;
+    const y = (p) => PAD.top + height - ((p - run.low) / run.tick + 0.5) * row;
+    Object.assign(view, { x, y, step, width });
+    g.imageSmoothingEnabled = false;
+    g.drawImage(picture, PAD.left, PAD.top, width, height);
+
+    // Prices down the right side, time along the bottom.
+    g.fillStyle = css("--soft");
+    g.textAlign = "left";
+    g.textBaseline = "middle";
+    const every = Math.max(1, Math.ceil(22 / row));
+    for (let r = 0; r < run.rows; r += every) g.fillText(price(run.low + r * run.tick), w - PAD.right + 8, y(run.low + r * run.tick));
+    g.textBaseline = "alphabetic";
+    for (let i = 0; i <= 4; i++) {
+      const column = Math.min(columns() - 1, Math.round((i * columns()) / 4));
+      g.textAlign = i === 0 ? "left" : i === 4 ? "right" : "center";
+      g.fillText(elapsed(run.time[column]), i === 0 ? PAD.left : i === 4 ? w - PAD.right : x(column), h - 7);
+    }
+
+    // Others' trades, small rings.
+    g.strokeStyle = css("--ink");
+    g.lineWidth = 1;
+    g.globalAlpha = 0.45;
+    for (const [column, p, , n] of run.trades) {
+      g.beginPath();
+      g.arc(x(column), y(p), Math.min(4, 1 + Math.sqrt(n) / 16), 0, 7);
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+
+    // Our orders while they wait: a line at their price.
+    for (const pass of [[css("--paper"), 6], [css("--ours"), 3]]) {
+      g.strokeStyle = pass[0];
+      g.lineWidth = pass[1];
+      g.beginPath();
+      for (const [column, , p] of run.resting) {
+        g.moveTo(x(column) - step / 2, y(p));
+        g.lineTo(x(column) + step / 2 + 0.6, y(p));
+      }
+      g.stroke();
+    }
+
+    // Our trades.
+    run.dots = run.fills.map(([time, side, p, n, passive]) => {
+      let column = run.time.findIndex((t) => t >= time);
+      if (column < 0) column = columns() - 1;
+      return { column, x: x(column), y: y(p), side, p, n, passive, time };
+    });
+    for (const d of run.dots) {
+      g.beginPath();
+      g.arc(d.x, d.y, 4.5, 0, 7);
+      g.fillStyle = css("--ours");
+      g.fill();
+      g.lineWidth = 1.5;
+      g.strokeStyle = css("--paper");
+      g.stroke();
+    }
+
+    // Names on the picture itself, for the first look.
+    const label = (text, colour, column, p, align = "left") => {
+      g.font = "600 13px system-ui, sans-serif";
+      g.textAlign = align;
+      g.lineWidth = 4;
+      g.strokeStyle = css("--paper");
+      g.strokeText(text, x(column), y(p));
+      g.fillStyle = colour;
+      g.fillText(text, x(column), y(p));
+      g.font = "12px system-ui, sans-serif";
+    };
+    const early = Math.floor(columns() * 0.02), ask = run.ask.slice(0, columns() / 4), bid = run.bid.slice(0, columns() / 4).filter(Boolean);
+    label("sellers in line ↓", css("--ask"), early, Math.min(run.low + (run.rows - 2) * run.tick, Math.max(...ask) + 5 * run.tick));
+    label("buyers in line ↑", css("--bid"), early, Math.max(run.low + run.tick, Math.min(...bid) - 6 * run.tick));
+
+    // The moment shown.
+    g.strokeStyle = css("--ink");
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.moveTo(x(at), PAD.top);
+    g.lineTo(x(at), PAD.top + height);
+    g.stroke();
+    g.fillStyle = css("--ink");
+    g.beginPath();
+    g.arc(x(at), PAD.top, 4, 0, 7);
+    g.fill();
+  }
+
+  // One block for every hundred shares, the front of the line on the left.
+  function queues() {
+    const blocks = (n, className) => Array.from({ length: Math.ceil(n / 100) }, () => el("i", className));
+    const rows = [[-1, "Selling", "--ask"], [1, "Buying", "--bid"]].map(([side, verb, colour]) => {
+      const order = orderAt(at, side);
+      const row = el("div", "queue");
+      const words = el("p");
+      const people = el("div", "people");
+      people.style.setProperty("--c", `var(${colour})`);
+      if (!order) {
+        words.append(el("strong", "", `${verb}: no order now`), el("small", "", "Nothing of ours is waiting on this side."));
+      } else {
+        const [, p, left, ahead] = order;
+        const behind = Math.max(0, waiting(at, p) - ahead);
+        words.append(el("strong", "", `${verb} ${shares(left)} at ${price(p)}`),
+          el("small", "", ahead ? `${shares(ahead)} shares are ahead of us and trade first.` : "Nobody is ahead: we are next."));
+        const shown = Math.min(behind, 1500);
+        people.append(el("em", "", "front"), ...blocks(ahead, ""), ...blocks(left, "us"), ...blocks(shown, "behind"),
+          el("em", "", behind > shown ? `+${shares(behind - shown)}` : "back"));
+      }
+      row.append(words, people);
+      return row;
+    });
+    $("queues").replaceChildren(...rows);
+  }
+
+  function show(column) {
+    at = Math.max(0, Math.min(columns() - 1, column));
     seek.value = at;
+    $("clock").textContent = `${elapsed(run.time[at])} of ${elapsed(run.time.at(-1))}`;
+    draw();
+    queues();
   }
 
   function stop() {
@@ -64,124 +225,186 @@ function replay(day) {
   }
   $("play").onclick = () => {
     if (timer) return stop();
-    if (at >= day.frames.length - 1) at = 0;
+    if (at >= columns() - 1) show(0);
     $("play").textContent = "Pause";
-    timer = setInterval(() => {
-      at = Math.min(at + Number($("speed").value), day.frames.length - 1);
-      draw();
-      if (at >= day.frames.length - 1) stop();
-    }, 120);
+    timer = setInterval(() => (at >= columns() - 1 ? stop() : show(at + 1)), 60);
   };
   $("next").onclick = () => {
     stop();
-    const have = day.frames[at][6];
-    const found = day.frames.findIndex((f, i) => i > at && f[6] > have);
-    at = found < 0 ? day.frames.length - 1 : found;
-    draw();
+    const later = run.fills.map(([time]) => run.time.findIndex((t) => t >= time)).find((c) => c > at);
+    show(later ?? columns() - 1);
   };
   seek.oninput = () => {
     stop();
-    at = Number(seek.value);
-    draw();
+    show(Number(seek.value));
   };
-  // Start where the book has formed and orders are waiting.
-  at = Math.max(0, day.frames.findIndex((f) => f[1].length >= 6 && f[2].length >= 6 && f[3].length >= 2));
-  draw();
+
+  function pointer(event) {
+    const box = canvas.getBoundingClientRect();
+    const px = event.clientX - box.left, py = event.clientY - box.top;
+    if (event.buttons & 1) {
+      stop();
+      show(Math.floor((px - PAD.left) / view.step));
+    }
+    const near = run.dots.find((d) => Math.hypot(d.x - px, d.y - py) < 9);
+    const tip = $("tip");
+    tip.hidden = !near;
+    if (near) {
+      tip.textContent = `We ${near.side > 0 ? "bought" : "sold"} ${shares(near.n)} at ${price(near.p)}, ${near.passive ? "after waiting in line" : "taking what was offered"}`;
+      tip.style.left = `${Math.min(near.x + 10, box.width - tip.offsetWidth - 4)}px`;
+      tip.style.top = `${Math.max(4, near.y - 34)}px`;
+    }
+  }
+  canvas.addEventListener("pointerdown", pointer);
+  canvas.addEventListener("pointermove", pointer);
+  canvas.addEventListener("pointerleave", () => ($("tip").hidden = true));
+
+  function again() {
+    stop();
+    replay();
+    show(at);
+  }
+  document.querySelectorAll("input[type=radio]").forEach((input) => (input.onchange = again));
+
+  tw.day(DAY.seed, DAY.messages, DAY.gapUs);
+  replay();
+  // Open on a moment with an order of ours waiting behind others, about half way through.
+  const busy = run.byColumn.map((orders, column) => ({ column, ahead: Math.max(0, ...orders.map((o) => o[3])), both: orders.length }))
+    .filter((c) => c.both === 2 && c.ahead >= 500 && c.ahead <= 2000);
+  show(busy.find((c) => c.column >= columns() * 0.55)?.column ?? Math.floor(columns() / 2));
+  return () => {
+    paint();
+    queues();
+  };
 }
 
-function plot(canvas, values, labels, bars) {
-  const ratio = window.devicePixelRatio || 1;
-  const w = canvas.clientWidth, h = canvas.clientHeight;
-  canvas.width = w * ratio;
-  canvas.height = h * ratio;
-  const g = canvas.getContext("2d");
-  g.scale(ratio, ratio);
-  const low = Math.min(0, ...values), high = Math.max(0, ...values);
-  const pad = { left: 46, right: 6, top: 8, bottom: 20 };
-  const y = (v) => pad.top + ((high - v) / (high - low || 1)) * (h - pad.top - pad.bottom);
-  g.font = "12px system-ui, sans-serif";
-  g.fillStyle = css("--soft");
-  g.strokeStyle = css("--line");
-  g.textAlign = "right";
-  for (const v of new Set([low, 0, high])) {
-    g.beginPath();
-    g.moveTo(pad.left, y(v));
-    g.lineTo(w - pad.right, y(v));
-    g.stroke();
-    g.fillText(v.toFixed(high - low < 0.5 ? 3 : 1), pad.left - 6, y(v) + 4);
-  }
-  const step = (w - pad.left - pad.right) / (bars ? values.length : Math.max(1, values.length - 1));
-  if (bars) {
-    g.textAlign = "center";
-    values.forEach((v, i) => {
-      g.fillStyle = css("--mine");
-      g.fillRect(pad.left + step * (i + 0.2), Math.min(y(v), y(0)), step * 0.6, Math.abs(y(v) - y(0)));
-      g.fillStyle = css("--soft");
-      g.fillText(labels[i], pad.left + step * (i + 0.5), h - 4);
-    });
-  } else {
-    g.strokeStyle = css("--mine");
-    g.lineWidth = 2;
-    g.beginPath();
-    values.forEach((v, i) => g[i ? "lineTo" : "moveTo"](pad.left + step * i, y(v)));
-    g.stroke();
-    g.textAlign = "left";
-    g.fillText(labels[0], pad.left, h - 4);
-    g.textAlign = "right";
-    g.fillText(labels[1], w - pad.right, h - 4);
-  }
-}
-
-function formulas(set) {
+function research(tw, size) {
   const box = $("formula");
   const key = (s) => s.replace(/\s+/g, "").toLowerCase();
-  let shown = set.rows[0];
-  $("panel-note").textContent =
-    `${set.days} made-up days of ${set.names} instruments with a small five-day reversal planted in them, so the ` +
-    `reversal formulas should look good here; on real data expect far less. The ${set.rows.length} formulas share ` +
-    `work: ${set.written} operations written, ${set.computed} computed.`;
-  $("known").replaceChildren(...set.rows.map((r) => new Option(r.name, r.formula)));
-  const chips = set.rows.map((row) => {
-    const button = el("button", "", row.name.replaceAll("_", " "));
+  let report = null;
+  $("panel-size").textContent = `${size.days} made-up days of ${size.names} stocks`;
+
+  const chips = Object.entries(EXAMPLES).map(([name, formula]) => {
+    const button = el("button", "", name);
     button.type = "button";
     button.onclick = () => {
-      box.value = row.formula;
-      show();
+      box.value = formula;
+      score();
     };
     return button;
   });
   $("chips").replaceChildren(...chips);
 
-  function charts() {
-    plot($("curve"), shown.curve, ["day 1", `day ${set.days}`], false);
-    plot($("decay"), Object.values(shown.decay), Object.keys(shown.decay), true);
+  function curve() {
+    const { g, w, h } = surface($("curve"));
+    const values = report.curve;
+    const low = Math.min(0, ...values), high = Math.max(0, ...values);
+    const pad = { left: 46, right: 8, top: 10, bottom: 22 };
+    const y = (v) => pad.top + ((high - v) / (high - low || 1)) * (h - pad.top - pad.bottom);
+    const x = (i) => pad.left + (i / Math.max(1, values.length - 1)) * (w - pad.left - pad.right);
+    g.fillStyle = css("--soft");
+    g.strokeStyle = css("--line");
+    g.textAlign = "right";
+    g.textBaseline = "middle";
+    const grid = high - low > 0.4 ? 0.2 : 0.05;
+    for (let v = Math.ceil(low / grid) * grid; v <= high; v += grid) {
+      g.beginPath();
+      g.moveTo(pad.left, y(v));
+      g.lineTo(w - pad.right, y(v));
+      g.stroke();
+      g.fillText(`${Math.round(v * 100)}%`, pad.left - 8, y(v));
+    }
+    g.textBaseline = "alphabetic";
+    g.textAlign = "left";
+    g.fillText("day 1", pad.left, h - 5);
+    g.textAlign = "right";
+    g.fillText(`day ${values.length}`, w - pad.right, h - 5);
+    g.strokeStyle = css("--soft");
+    g.beginPath();
+    g.moveTo(pad.left, y(0));
+    g.lineTo(w - pad.right, y(0));
+    g.stroke();
+    g.strokeStyle = css(values.at(-1) >= 0 ? "--ours" : "--ask");
+    g.lineWidth = 2;
+    g.beginPath();
+    values.forEach((v, i) => g[i ? "lineTo" : "moveTo"](x(i), y(v)));
+    g.stroke();
   }
-  function show() {
-    const found = set.rows.find((r) => key(r.formula) === key(box.value));
-    $("unknown").hidden = !!found;
-    $("result").hidden = !found;
-    chips.forEach((c, i) => c.setAttribute("aria-pressed", set.rows[i] === found));
-    if (!found) return;
-    shown = found;
-    const scores = [["Information coefficient", found.ic], ["t statistic", found.ic_t], ["Sharpe a year", found.sharpe],
-      ["Turnover a day", found.turnover], [`Deflated Sharpe, ${set.rows.length} tries`, found.deflated]];
-    $("scores").replaceChildren(...scores.map(([name, v]) => {
-      const box_ = el("div");
-      box_.append(el("dt", "", name), el("dd", "", v === null ? "–" : String(v)));
-      return box_;
-    }));
-    charts();
+
+  function score() {
+    const formula = box.value.trim();
+    if (!formula) return;
+    chips.forEach((c, i) => c.setAttribute("aria-pressed", key(Object.values(EXAMPLES)[i]) === key(formula)));
+    const start = performance.now();
+    let answer;
+    try {
+      answer = tw.score([formula]);
+    } catch (error) {
+      if (!(error instanceof WebAssembly.RuntimeError)) {
+        $("wrong").textContent = error.message.replace("formula 1: ", "");
+        $("wrong").hidden = false;
+        $("answer").hidden = true;
+        return;
+      }
+      $("wrong").textContent = "That formula needs more than the engine has here. Reload the page to go on.";
+      $("wrong").hidden = false;
+      return;
+    }
+    const took = performance.now() - start;
+    $("wrong").hidden = true;
+    $("answer").hidden = false;
+    report = answer.reports[0];
+    const tries = answer.tried === 1 ? "one try" : `${answer.tried} tries`;
+    if (report.sharpe_day === null) {
+      $("verdict").textContent = "This formula never tells one stock from another, so there is nothing to trade.";
+    } else {
+      const sharpe = report.sharpe_day * Math.sqrt(252);
+      const sure = report.deflated * 100;
+      const meaning = sure >= 95 ? "unlikely to be luck" : sure >= 50 ? "could well be luck" : "nothing but luck so far";
+      $("verdict").textContent =
+        `Sharpe ratio ${sharpe.toFixed(2)} a year before costs. Counting your ${tries}, the chance it is real is ${sure.toFixed(0)}%: ${meaning}.`;
+    }
+    const value = (v, places) => (v === null ? "none" : v.toFixed(places));
+    $("detail").textContent =
+      `Information coefficient ${value(report.ic, 4)} (t = ${value(report.ic_t, 1)}); after 1, 2, 5 and 10 days: ` +
+      `${report.decay.map((v) => value(v, 3)).join(", ")}. Turns over ${value(report.turnover === null ? null : report.turnover * 100, 0)}% a day. ` +
+      `${answer.computed} operations on ${shares(size.days * size.names)} values, ${took.toFixed(0)} ms.`;
+    curve();
   }
-  box.oninput = show;
-  box.value = shown.formula;
-  show();
-  addEventListener("resize", () => !$("result").hidden && charts());
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => !$("result").hidden && charts());
+
+  $("ask-formula").onsubmit = (event) => {
+    event.preventDefault();
+    score();
+  };
+  box.value = EXAMPLES["5-day reversal"];
+  return { score, redraw: () => report && !$("answer").hidden && curve() };
 }
 
-const load = (path) => fetch(path).then((r) => {
-  if (!r.ok) throw new Error(`${path}: ${r.status}`);
-  return r.json();
-});
-load("data/day.json").then(replay).catch((e) => ($("time").textContent = e.message));
-load("data/formulas.json").then(formulas).catch((e) => ($("panel-note").textContent = e.message));
+async function start() {
+  const load = async (path) => {
+    const response = await fetch(path);
+    if (!response.ok) throw new Error(`${path}: ${response.status}. Build the page first: uv run python demo/build.py`);
+    return new Uint8Array(await response.arrayBuffer());
+  };
+  const tw = await engine(await load("data/tickwork.wasm"));
+  $("market").hidden = false;
+  const redrawMarket = market(tw);
+  $("status").hidden = true;
+  const size = tw.panel(await load("data/panel.bin"));
+  $("research").hidden = false;
+  const formulas = research(tw, size);
+  formulas.score();
+
+  let pending;
+  const redraw = () => {
+    cancelAnimationFrame(pending);
+    pending = requestAnimationFrame(() => {
+      redrawMarket();
+      formulas.redraw();
+    });
+  };
+  addEventListener("resize", redraw);
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", redraw);
+}
+
+start().catch((error) => ($("status").textContent = error.message));

@@ -5,7 +5,7 @@
 //! little-endian, followed by that many bytes, and is given back with [`tw_release`].
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use tickwork_alpha::score;
 use tickwork_core::backtest::{Config, Imbalance, Maker, Sim};
@@ -302,12 +302,23 @@ pub extern "C" fn tw_replay(
                 grid[x * rows + ((price - low) / TICK) as usize] = shares;
             }
         }
+        // The market's own trades, added up by column, price and the side that was waiting.
+        let mut trades: BTreeMap<(usize, u32, i8), u64> = BTreeMap::new();
+        let mut book = Book::new();
+        for (i, m) in messages().filter(|m| m.header.locate == 1).enumerate() {
+            if let Some(r) = book.apply(&m).removed
+                && r.traded_at.is_some()
+            {
+                let waiting = if r.side == Side::Buy { 1 } else { -1 };
+                *trades.entry((i / every, r.price, waiting)).or_default() += u64::from(r.shares);
+            }
+        }
         let report = &sim.report;
         let resting = kept.iter().enumerate().flat_map(|(x, c)| c.resting.iter().map(move |r| (x, r)));
         let out = format!(
             "{{\"tick\":{TICK},\"low\":{low},\"rows\":{rows},\"grid\":{},\"time\":{},\"bid\":{},\"ask\":{},\
              \"position\":{},\"cash\":{},\"done\":{},\"resting\":{},\"fills\":{},\"orders\":{},\"fees\":{},\
-             \"value\":{},\"digest\":\"{:016x}\"}}",
+             \"value\":{},\"digest\":\"{:016x}\",\"trades\":{}}}",
             list(&grid, i64::to_string),
             list(&kept, |c| c.time.to_string()),
             list(&kept, |c| c.best.0.to_string()),
@@ -328,6 +339,10 @@ pub extern "C" fn tw_replay(
             report.account.fees,
             report.value(),
             report.digest(),
+            list(trades.iter().filter(|(k, _)| k.0 < kept.len()), |(k, n)| format!(
+                "[{},{},{},{n}]",
+                k.0, k.1, k.2
+            )),
         );
         answer(out.as_bytes())
     })

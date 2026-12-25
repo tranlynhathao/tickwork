@@ -2,59 +2,90 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>tickwork: a book, a queue, a formula</title>
+<title>tickwork: waiting in line at an exchange</title>
+<meta name="description" content="An order book over time, our orders waiting their turn in it, and trading formulas scored, all computed in your browser.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23e8772e' d='M1 2h9v3H1z'/%3E%3Cpath fill='%2318a86b' d='M1 6.5h14v3H1z'/%3E%3Cpath fill='%232f7bde' d='M1 11h6v3H1z'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <main>
   <header>
-    <h1>tickwork</h1>
-    <p>Watch an order book form, orders wait in its queue and get filled. The day is generated, not exchange data,
-      and everything here was recorded beforehand by the <a href="https://github.com/tranlynhathao/tickwork">Rust engine</a>.</p>
+    <p class="brand"><b>tickwork</b> <a href="https://github.com/tranlynhathao/tickwork">source</a></p>
+    <h1>At an exchange you wait in line.<br>Watch <span class="ours">our orders</span> get their turn.</h1>
+    <p class="lead">Each band is shares waiting to <span class="ask">sell</span> or to <span class="bid">buy</span> at one price;
+      the stronger the colour, the longer the line. <span class="ours">Green</span> is ours, and it trades only when everyone ahead has.</p>
   </header>
 
-  <section aria-labelledby="day-h">
-    <h2 id="day-h">A day, replayed</h2>
-    <div class="controls">
-      <button id="play" type="button">Play</button>
-      <button id="next" type="button">Next fill</button>
-      <label>Speed <select id="speed"><option value="1">1×</option><option value="4" selected>4×</option><option value="16">16×</option></select></label>
-      <input id="seek" type="range" min="0" value="0" aria-label="Position in the day">
-    </div>
-    <dl class="stats">
-      <div><dt>Time</dt><dd id="time"></dd></div>
-      <div><dt>Position</dt><dd id="position"></dd></div>
-      <div><dt>Value at mid</dt><dd id="value"></dd></div>
-      <div><dt>Fills so far</dt><dd id="count"></dd></div>
-    </dl>
-    <div class="board">
-      <div>
-        <p class="legend"><i class="ask"></i>asks <i class="bid"></i>bids <i class="mine"></i>our order, drawn at its place in the queue</p>
-        <ol id="ladder"></ol>
+  <p id="status" role="status">Starting the engine…</p>
+
+  <section id="market" hidden aria-label="The order book over time">
+    <figure>
+      <div class="chart">
+        <canvas id="heat" role="img" aria-label="Heat map of waiting orders by time and price, with our orders and fills"></canvas>
+        <p id="tip" hidden></p>
       </div>
-      <div>
-        <h3>Latest fills</h3>
-        <ul id="fills"></ul>
+      <div class="transport">
+        <button id="play" type="button">Play</button>
+        <button id="next" type="button">Next fill</button>
+        <input id="seek" type="range" min="0" value="0" aria-label="Moment shown">
+        <output id="clock"></output>
       </div>
+      <figcaption class="key">
+        <span><i class="swatch sells"></i>waiting to sell</span>
+        <span><i class="swatch buys"></i>waiting to buy</span>
+        <span><i class="line"></i>our order, waiting</span>
+        <span><i class="dot"></i>our order traded</span>
+        <span><i class="tick"></i>others traded</span>
+        <span>Drag across the chart to move in time.</span>
+      </figcaption>
+    </figure>
+
+    <div class="now">
+      <h2>Our place in line at this moment</h2>
+      <div id="queues"></div>
     </div>
-    <p class="note">The strategy quotes both sides at the best price and holds at most 600 shares. It is an example of the
-      machinery, not a way to make money: it has no view on price and its orders do not move the replayed market.</p>
+
+    <div class="what-if">
+      <h2>Change something and the day is replayed here, now</h2>
+      <fieldset id="delay">
+        <legend>Our orders reach the exchange after</legend>
+        <label><input type="radio" name="delay" value="30" checked><span>30 µs</span></label>
+        <label><input type="radio" name="delay" value="20000"><span>20 ms</span></label>
+        <label><input type="radio" name="delay" value="200000"><span>0.2 s</span></label>
+        <label><input type="radio" name="delay" value="2000000"><span>2 s</span></label>
+      </fieldset>
+      <fieldset id="style">
+        <legend>Our habit</legend>
+        <label><input type="radio" name="style" value="0 0" checked><span>Wait at the best price</span></label>
+        <label><input type="radio" name="style" value="0 2"><span>Wait two cents behind</span></label>
+        <label><input type="radio" name="style" value="1 0"><span>Grab when one side is heavy</span></label>
+      </fieldset>
+      <p id="outcome"></p>
+    </div>
+    <p class="note">The day is generated, not exchange data. Our orders are tracked against the replayed queue but do not move the
+      market. The strategies show the machinery; they are not a way to make money.</p>
   </section>
 
-  <section aria-labelledby="formula-h">
-    <h2 id="formula-h">A formula</h2>
-    <p id="panel-note"></p>
-    <input id="formula" list="known" spellcheck="false" autocomplete="off" aria-label="Formula">
-    <datalist id="known"></datalist>
+  <section id="research" hidden aria-labelledby="research-h">
+    <h2 id="research-h">Would this rule have picked winners?</h2>
+    <p>Type a formula over daily prices and volumes. It is compiled and run on <span id="panel-size"></span> by the same Rust
+      engine, here in your browser.</p>
+    <form id="ask-formula">
+      <input id="formula" spellcheck="false" autocomplete="off" aria-label="Formula">
+      <button type="submit">Run</button>
+    </form>
     <div id="chips"></div>
-    <p id="unknown" hidden>This page holds results only for the formulas listed. For your own, run
-      <code>tickwork eval bars.parquet "…"</code>.</p>
-    <div id="result">
-      <dl class="stats" id="scores"></dl>
-      <div class="charts">
-        <figure><figcaption>Sum of daily returns, long top and short bottom, no costs</figcaption><canvas id="curve"></canvas></figure>
-        <figure><figcaption>Information coefficient by holding days</figcaption><canvas id="decay"></canvas></figure>
-      </div>
+    <p id="wrong" role="alert" hidden></p>
+    <div id="answer">
+      <p id="verdict"></p>
+      <figure>
+        <canvas id="curve" role="img" aria-label="Sum of daily returns"></canvas>
+        <figcaption>Buy what the formula ranks high, sell what it ranks low, every day: the returns added up, before costs.</figcaption>
+      </figure>
+      <p id="detail"></p>
     </div>
+    <p class="note">These bars are made up, with a weak five-day reversal planted in them, so reversal rules should look good;
+      on real prices expect far less. Every new formula you try counts against the next one: try enough and one looks good by
+      luck alone.</p>
   </section>
 </main>
-<script src="app.js"></script>
+<script type="module" src="app.js"></script>
 </html>
