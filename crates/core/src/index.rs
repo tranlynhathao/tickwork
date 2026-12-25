@@ -8,20 +8,14 @@
 /// No slot is ever `u32::MAX`, so an entry of all ones is free.
 const FREE: u64 = u64::MAX;
 
-/// How many numbers in a row start next to each other, as a power of two.
-const RUN: u32 = 2;
-
-/// Numbers are handed out in order, so four in a row start side by side and new orders share a
-/// cache line. The fours themselves are spread apart by a fixed odd factor. The low bits say which
-/// of the four this one is.
+/// Multiplying by a fixed odd factor puts numbers handed out one after another far apart.
 fn hash(id: u64) -> u32 {
-    let four = ((id >> RUN).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as u32;
-    (four & !((1 << RUN) - 1)) | (id as u32 & ((1 << RUN) - 1))
+    (id.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as u32
 }
 
 pub(crate) struct Index {
     entries: Vec<u64>,
-    /// The table has `1 << (32 - shift)` entries.
+    /// The entry an order starts at is the top bits of its hash.
     shift: u32,
     len: usize,
 }
@@ -33,7 +27,6 @@ impl Default for Index {
 }
 
 impl Index {
-    /// `bits` must be more than [`RUN`].
     fn sized(bits: u32) -> Self {
         Index { entries: vec![FREE; 1 << bits], shift: 32 - bits, len: 0 }
     }
@@ -48,23 +41,17 @@ impl Index {
 
     /// Makes room for this many orders at no more than half full.
     pub fn reserve(&mut self, orders: usize) {
-        let bits = (2 * (self.len + orders)).next_power_of_two().trailing_zeros().max(RUN + 1);
+        let bits = (2 * (self.len + orders)).next_power_of_two().trailing_zeros();
         if bits > 32 - self.shift {
             self.grow(bits);
         }
-    }
-
-    /// Where the search for a hash starts: its top bits pick the four, its low bits the one.
-    #[inline]
-    fn home(&self, hash: u32) -> usize {
-        (((hash >> (self.shift + RUN)) << RUN) | (hash & ((1 << RUN) - 1))) as usize
     }
 
     /// Where in the table the order numbered `id` is, and its slot.
     #[inline]
     pub fn find(&self, id: u64, is_it: impl Fn(u32) -> bool) -> Option<(usize, u32)> {
         let (hash, mask) = (hash(id), self.entries.len() - 1);
-        let mut at = self.home(hash);
+        let mut at = (hash >> self.shift) as usize;
         loop {
             let entry = self.entries[at];
             if entry == FREE {
@@ -89,7 +76,7 @@ impl Index {
 
     fn place(&mut self, entry: u64) {
         let mask = self.entries.len() - 1;
-        let mut at = self.home((entry >> 32) as u32);
+        let mut at = ((entry >> 32) as u32 >> self.shift) as usize;
         while self.entries[at] != FREE {
             at = (at + 1) & mask;
         }
@@ -108,7 +95,7 @@ impl Index {
                 break;
             }
             // It may move back to the hole only if that does not put it before where it starts.
-            let home = self.home((entry >> 32) as u32);
+            let home = ((entry >> 32) as u32 >> self.shift) as usize;
             if (at.wrapping_sub(home) & mask) >= (at.wrapping_sub(hole) & mask) {
                 self.entries[hole] = entry;
                 hole = at;
@@ -139,7 +126,7 @@ mod tests {
     fn finds_what_was_put_in_and_nothing_taken_out() {
         for seed in 0..50 {
             let mut rng = Rng(seed);
-            let (mut index, mut map) = (Index::sized(RUN + 1), HashMap::new());
+            let (mut index, mut map) = (Index::sized(2), HashMap::new());
             let mut ids = Vec::new();
             for step in 0..3_000u32 {
                 let id = rng.below(400);
