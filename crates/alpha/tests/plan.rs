@@ -2,7 +2,7 @@ use tickwork_alpha::{Inputs, Plan, evaluate};
 
 fn run(formula: &str, days: usize, names: usize, x: &[f64]) -> Vec<f64> {
     let plan = Plan::compile(&[formula]).unwrap();
-    let inputs = Inputs { days, names, fields: [x; 6] };
+    let inputs = Inputs { days, names, fields: [x; 6], extra: [None; 4] };
     evaluate(&plan, &inputs).unwrap().remove(0)
 }
 
@@ -57,8 +57,11 @@ fn mistakes_are_named() {
         ("rank(close", "expected"),
         ("delay(close, volume)", "window"),
         ("close ? 1 : 2", "condition"),
-        ("indneutralize(close, IndClass.sector)", "industry"),
-        ("cap", "capitalisation"),
+        ("indneutralize(close, volume)", "classification"),
+        ("indneutralize(close)", "number of arguments"),
+        ("rank(sector)", "classification"),
+        ("industry + 1", "classification"),
+        ("IndClass.region", "unknown name"),
         ("foo(close)", "unknown function"),
         (&"(".repeat(100_000), "deeply"),
         (&"-".repeat(100_000), "deeply"),
@@ -66,4 +69,20 @@ fn mistakes_are_named() {
         let error = Plan::compile(&[formula]).unwrap_err().0;
         assert!(error.contains(word), "{error}");
     }
+}
+
+#[test]
+fn neutralising_takes_out_each_classs_mean_of_the_day() {
+    // Two days of five instruments; the classes change between the days.
+    let x = [1.0, 3.0, 10.0, N, 14.0, 2.0, 4.0, 6.0, 8.0, 10.0];
+    let class = [0.0, 0.0, 1.0, 1.0, 1.0, 5.0, 2.0, 5.0, N, 2.0];
+    let plan =
+        Plan::compile(&["indneutralize(close, IndClass.sector)", "indneutralize(close, sector)"]).unwrap();
+    let mut inputs = Inputs { days: 2, names: 5, fields: [&x; 6], extra: [None, Some(&class), None, None] };
+    let out = evaluate(&plan, &inputs).unwrap();
+    same(&out[0], &[-1.0, 1.0, -2.0, N, 2.0, -2.0, -3.0, 2.0, N, 3.0]);
+    same(&out[0], &out[1]);
+    inputs.extra = [None; 4];
+    let error = evaluate(&plan, &inputs).unwrap_err().0;
+    assert!(error.contains("indclass.sector") && error.contains("does not have"), "{error}");
 }

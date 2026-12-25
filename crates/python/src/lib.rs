@@ -36,11 +36,14 @@ impl Plan {
         self.0.written
     }
 
-    /// `fields` are open, high, low, close, volume and vwap, each `(days, names)`.
+    /// `fields` are open, high, low, close, volume and vwap; `extra`, market value and the codes
+    /// of sector, industry and subindustry, each there or `None`. Every array is `(days, names)`.
+    #[pyo3(signature = (fields, extra=None))]
     fn evaluate<'py>(
         &self,
         py: Python<'py>,
         fields: [PyReadonlyArray2<'py, f64>; 6],
+        extra: Option<[Option<PyReadonlyArray2<'py, f64>>; 4]>,
     ) -> PyResult<Vec<Bound<'py, PyArray2<f64>>>> {
         let shape = fields[0].shape().to_vec();
         if fields.iter().any(|f| f.shape() != shape) {
@@ -51,7 +54,17 @@ impl Plan {
         for (slot, field) in slices.iter_mut().zip(&fields) {
             *slot = field.as_slice().map_err(|_| wrong("fields must be contiguous, row by row"))?;
         }
-        let inputs = tickwork_alpha::Inputs { days, names, fields: slices };
+        let extra = extra.unwrap_or_default();
+        if extra.iter().flatten().any(|f| f.shape() != shape) {
+            return Err(wrong("an extra field differs in shape from the others"));
+        }
+        let mut others: [Option<&[f64]>; 4] = [None; 4];
+        for (slot, field) in others.iter_mut().zip(&extra) {
+            if let Some(field) = field {
+                *slot = Some(field.as_slice().map_err(|_| wrong("fields must be contiguous, row by row"))?);
+            }
+        }
+        let inputs = tickwork_alpha::Inputs { days, names, fields: slices, extra: others };
         let results = py.detach(|| tickwork_alpha::evaluate(&self.0, &inputs)).map_err(wrong)?;
         results.into_iter().map(|r| PyArray1::from_vec(py, r).reshape([days, names])).collect()
     }

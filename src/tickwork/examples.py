@@ -33,5 +33,9 @@ CHECKS = [
     "(high >= low) * (close <= high) + (open == close) - (open != close)",
     "adv20 / (1 + adv5)",
     "-rank(open) ^ 0.5",
+    "indneutralize(close, IndClass.sector)",
+    "rank(indneutralize(returns, industry))",
+    "indneutralize(indneutralize(volume / adv20, subindustry), sector)",
+    "indneutralize(delta(vwap, 3), indclass.subindustry) * rank(volume)",
     "close / (close - close)",
 ]

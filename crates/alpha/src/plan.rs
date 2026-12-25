@@ -17,6 +17,10 @@ impl std::error::Error for Error {}
 
 /// The names a formula may use, besides `returns` and `adv{d}`.
 pub const FIELDS: [&str; 6] = ["open", "high", "low", "close", "volume", "vwap"];
+/// Inputs a panel may or may not have: market value, and the class of each instrument at three
+/// levels, as numbers that are equal inside a class. `sector`, `industry` and `subindustry` are
+/// short for the last three.
+pub const EXTRA: [&str; 4] = ["cap", "indclass.sector", "indclass.industry", "indclass.subindustry"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
@@ -61,6 +65,7 @@ pub enum Op {
     Decay,
     Corr,
     Cov,
+    Neutralize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -78,12 +83,14 @@ impl Node {
     }
 }
 
-/// What a value is: one number, a value per day and instrument, or a truth value of those.
+/// What a value is: one number, a value per day and instrument, a truth value of those, or a
+/// classification, which only `indneutralize` takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Type {
     Number,
     Series,
     Condition,
+    Group,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -104,7 +111,7 @@ impl Plan {
         for (i, formula) in formulas.iter().enumerate() {
             let fail = |e: Error| Error(format!("formula {}: {e}", i + 1));
             let expr = parse(formula.as_ref()).map_err(fail)?;
-            let node = plan.lower(&expr).map_err(fail)?;
+            let node = plan.value_of(&expr).map_err(fail)?;
             plan.outputs.push(node);
         }
         Ok(plan)
@@ -123,6 +130,15 @@ impl Plan {
             self.types.push(kind);
             self.nodes.len() - 1
         })
+    }
+
+    /// Lowers an expression that is to be computed with, which a classification cannot be.
+    fn value_of(&mut self, expr: &Expr) -> Result<usize, Error> {
+        let node = self.lower(expr)?;
+        match self.types[node] {
+            Type::Group => Err(Error("a classification can only be given to indneutralize".into())),
+            _ => Ok(node),
+        }
     }
 
     fn number(&mut self, v: f64) -> usize {
@@ -171,6 +187,12 @@ impl Plan {
         if let Some(i) = FIELDS.iter().position(|f| *f == name) {
             return Ok(self.node(Op::Input(i as u8), &[], 0, Type::Series));
         }
+        let short = matches!(name, "sector" | "industry" | "subindustry");
+        let long = if short { format!("indclass.{name}") } else { name.to_string() };
+        if let Some(i) = EXTRA.iter().position(|f| *f == long) {
+            let kind = if i == 0 { Type::Series } else { Type::Group };
+            return Ok(self.node(Op::Input((FIELDS.len() + i) as u8), &[], 0, kind));
+        }
         if name == "returns" {
             let close = self.name("close")?;
             let before = self.node(Op::Delay, &[close], 1, Type::Series);
@@ -185,11 +207,7 @@ impl Plan {
             let dollars = self.arithmetic(Op::Mul, &[vwap, volume]);
             return Ok(self.node(Op::Mean, &[dollars], window, Type::Series));
         }
-        Err(Error(match name {
-            "cap" => "market capitalisation is not an input here".into(),
-            n if n.starts_with("indclass") => "industry classes are not an input here".into(),
-            _ => format!("unknown name {name:?}"),
-        }))
+        Err(Error(format!("unknown name {name:?}")))
     }
 
     fn lower(&mut self, expr: &Expr) -> Result<usize, Error> {
@@ -197,7 +215,7 @@ impl Plan {
             Expr::Number(v) => self.number(*v),
             Expr::Name(n) => self.name(n)?,
             Expr::Unary(op, x) => {
-                let x = self.lower(x)?;
+                let x = self.value_of(x)?;
                 match *op {
                     "-" => match self.value(x) {
                         Some(v) => self.number(-v),
@@ -210,7 +228,7 @@ impl Plan {
                 }
             }
             Expr::Binary(op, a, b) => {
-                let args = [self.lower(a)?, self.lower(b)?];
+                let args = [self.value_of(a)?, self.value_of(b)?];
                 let (code, truth) = match *op {
                     "+" => (Op::Add, false),
                     "-" => (Op::Sub, false),
@@ -233,13 +251,24 @@ impl Plan {
                 if truth { self.node(code, &args, 0, Type::Condition) } else { self.arithmetic(code, &args) }
             }
             Expr::Choice(c, a, b) => {
-                let c = self.lower(c)?;
+                let c = self.value_of(c)?;
                 let c = self.condition(c, "?:")?;
-                let args = [c, self.lower(a)?, self.lower(b)?];
+                let args = [c, self.value_of(a)?, self.value_of(b)?];
                 self.node(Op::If, &args, 0, Type::Series)
             }
+            Expr::Call(name, args) if name == "indneutralize" => {
+                let [x, group] = args.as_slice() else {
+                    return Err(Error("indneutralize: wrong number of arguments".into()));
+                };
+                let x = self.value_of(x)?;
+                let group = self.lower(group)?;
+                if self.types[group] != Type::Group {
+                    return Err(Error("indneutralize needs a classification, such as sector".into()));
+                }
+                self.node(Op::Neutralize, &[x, group], 0, Type::Series)
+            }
             Expr::Call(name, args) => {
-                let args = args.iter().map(|a| self.lower(a)).collect::<Result<Vec<_>, _>>()?;
+                let args = args.iter().map(|a| self.value_of(a)).collect::<Result<Vec<_>, _>>()?;
                 self.call(name, &args)?
             }
         })
@@ -288,7 +317,6 @@ impl Plan {
                 let op = if name == "correlation" { Op::Corr } else { Op::Cov };
                 self.node(op, &[a, b], window, Type::Series)
             }
-            ("indneutralize", _) => return Err(Error("industry classes are not an input here".into())),
             (
                 "abs" | "log" | "sign" | "min" | "max" | "signedpower" | "rank" | "scale" | "correlation",
                 _,

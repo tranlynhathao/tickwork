@@ -3,15 +3,17 @@
 //! which the compiler turns into vector instructions; every window is summed afresh, oldest day
 //! first, so no error builds up along the series.
 
-use crate::plan::{Error, FIELDS, Node, Op, Plan};
+use crate::plan::{EXTRA, Error, FIELDS, Node, Op, Plan};
 use rayon::prelude::*;
 use std::sync::Arc;
 
-/// The six inputs, each `days * names` values with a day per row.
+/// The inputs, each `days * names` values with a day per row: the six that every panel has, and
+/// those of [`EXTRA`] that this one has.
 pub struct Inputs<'a> {
     pub days: usize,
     pub names: usize,
     pub fields: [&'a [f64]; 6],
+    pub extra: [Option<&'a [f64]>; 4],
 }
 
 #[derive(Clone)]
@@ -204,15 +206,15 @@ fn roll_pair(op: Op, d: usize, x: &[f64], y: &[f64], out: &mut [f64]) {
     }
 }
 
-/// Runs a day at a time over all instruments. `f` gets the values that are present, with their
-/// instrument, and writes its results.
-fn across(x: &[f64], days: usize, f: impl Fn(&mut Vec<(f64, usize)>, &mut [f64]) + Sync) -> Vec<f64> {
+/// Runs a day at a time over all instruments. `f` gets the day, the values that are present, with
+/// their instrument, and writes its results.
+fn across(x: &[f64], days: usize, f: impl Fn(usize, &mut Vec<(f64, usize)>, &mut [f64]) + Sync) -> Vec<f64> {
     let names = x.len() / days;
     let mut rows = vec![f64::NAN; x.len()];
     rows.par_chunks_mut(names).enumerate().for_each_init(Vec::new, |present, (t, row)| {
         present.clear();
         present.extend((0..names).map(|n| (x[n * days + t], n)).filter(|(v, _)| !v.is_nan()));
-        f(present, row);
+        f(t, present, row);
     });
     transpose(&rows, names)
 }
@@ -286,7 +288,7 @@ fn apply(node: &Node, args: &[Value], days: usize, len: usize) -> Value {
                     .collect(),
             )
         }
-        Op::Rank => done(across(&series(a(), len), days, |present, row| {
+        Op::Rank => done(across(&series(a(), len), days, |_, present, row| {
             present.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
             let count = present.len() as f64;
             let mut from = 0;
@@ -302,9 +304,22 @@ fn apply(node: &Node, args: &[Value], days: usize, len: usize) -> Value {
                 Value::Number(v) => v,
                 Value::Series(_) => f64::NAN,
             };
-            done(across(&series(a(), len), days, |present, row| {
+            done(across(&series(a(), len), days, |_, present, row| {
                 let total: f64 = present.iter().fold(0.0, |s, v| s + v.0.abs());
                 present.iter().for_each(|&(v, n)| row[n] = finite(v * size / total));
+            }))
+        }
+        Op::Neutralize => {
+            let class = series(&args[1], len);
+            done(across(&series(a(), len), days, |t, present, row| {
+                let of = |n: usize| class[n * days + t];
+                present.retain(|&(_, n)| !of(n).is_nan());
+                // A stable sort, so that each class is summed in instrument order.
+                present.sort_by(|a, b| of(a.1).total_cmp(&of(b.1)));
+                for members in present.chunk_by(|a, b| of(a.1) == of(b.1)) {
+                    let mean = members.iter().fold(0.0, |s, v| s + v.0) / members.len() as f64;
+                    members.iter().for_each(|&(v, n)| row[n] = finite(v - mean));
+                }
             }))
         }
         Op::Delay | Op::Delta => {
@@ -342,8 +357,10 @@ fn sign(a: f64) -> f64 {
 pub fn evaluate(plan: &Plan, inputs: &Inputs<'_>) -> Result<Vec<Vec<f64>>, Error> {
     let (days, names) = (inputs.days, inputs.names);
     let len = days.checked_mul(names).filter(|&n| n > 0).ok_or_else(|| Error("an empty panel".into()))?;
-    if let Some(i) = inputs.fields.iter().position(|f| f.len() != len) {
-        return Err(Error(format!("{} does not have {days} x {names} values", FIELDS[i])));
+    let given = inputs.fields.iter().map(|&f| Some(f)).chain(inputs.extra);
+    let all: Vec<(&str, Option<&[f64]>)> = FIELDS.into_iter().chain(EXTRA).zip(given).collect();
+    if let Some((name, _)) = all.iter().find(|(_, f)| f.is_some_and(|f| f.len() != len)) {
+        return Err(Error(format!("{name} does not have {days} x {names} values")));
     }
     // A node's value is dropped after its last reader.
     let mut readers = vec![0usize; plan.nodes.len()];
@@ -352,7 +369,10 @@ pub fn evaluate(plan: &Plan, inputs: &Inputs<'_>) -> Result<Vec<Vec<f64>>, Error
     for (i, node) in plan.nodes.iter().enumerate() {
         let value = match node.op {
             Op::Input(f) => {
-                let clean: Vec<f64> = inputs.fields[usize::from(f)].iter().map(|&v| finite(v)).collect();
+                let (name, field) = all[usize::from(f)];
+                let field =
+                    field.ok_or_else(|| Error(format!("{name} is used, but this data does not have it")))?;
+                let clean: Vec<f64> = field.iter().map(|&v| finite(v)).collect();
                 Value::Series(Arc::new(transpose(&clean, names)))
             }
             _ => {

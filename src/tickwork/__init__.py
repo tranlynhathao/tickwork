@@ -12,4 +12,4 @@ __all__ = ["FIELDS", "Panel", "Plan", "backtest", "evaluate", "generate", "symbo
 
 def evaluate(formulas: Sequence[str], panel: Panel) -> list[np.ndarray]:
     """One ``(days, names)`` array per formula; equal subexpressions are computed once."""
-    return Plan(list(formulas)).evaluate(panel.fields())
+    return Plan(list(formulas)).evaluate(panel.fields(), panel.extra())

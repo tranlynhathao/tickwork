@@ -20,7 +20,7 @@ def _fingerprint(panel: data.Panel) -> str:
 def _score(args, panel: data.Panel, formulas: list[str]) -> None:
     start = time.perf_counter()
     plan = tickwork.Plan(formulas)
-    signals = plan.evaluate(panel.fields())
+    signals = plan.evaluate(panel.fields(), panel.extra())
     seconds = time.perf_counter() - start
     ledger, key = research.Ledger(args.ledger), _fingerprint(panel)
     reports = [research.report(s, panel.close, args.delay) for s in signals]
@@ -50,7 +50,7 @@ def _score(args, panel: data.Panel, formulas: list[str]) -> None:
 def _report(args) -> None:
     panel = data.load(args.data)
     # The paper's formulas are WorldQuant's: the page gives their numbers, not their text.
-    named = paper.formulas() if args.paper else None
+    named = paper.formulas(panel) if args.paper else None
     formulas = list(named.values()) if named else args.formula or list(EXAMPLES.values())
     settings = reporting.Settings(
         delay=args.delay,
@@ -166,10 +166,11 @@ def main() -> None:
     elif args.command == "backtest":
         _backtest(args)
     elif args.action == "fetch":
-        print(f"{len(paper.formulas())} formulas that need only price and volume, in {paper.CACHE}")
+        print(f"{len(paper.formulas())} formulas, in {paper.CACHE}")
     elif args.action == "check":
         sys.exit(paper.check(args.out))
     else:
         if not args.data:
             sys.exit("paper eval needs a data file")
-        _score(args, data.load(args.data), list(paper.formulas().values()))
+        panel = data.load(args.data)
+        _score(args, panel, list(paper.formulas(panel).values()))

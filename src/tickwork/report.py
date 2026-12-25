@@ -34,7 +34,7 @@ def study(
 ) -> dict:
     """Every number the report shows. With ``names``, the page calls the formulas by them and does not
     print their text."""
-    signals = tickwork.Plan(formulas).evaluate(panel.fields())
+    signals = tickwork.evaluate(formulas, panel)
     neutral = settings.neutralize and panel.groups is not None
     if neutral:
         signals = [research.neutralize(s, panel.groups) for s in signals]

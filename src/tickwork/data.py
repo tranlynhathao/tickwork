@@ -1,6 +1,6 @@
 """A panel of daily bars: read from Parquet, Arrow or CSV, or made up."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -20,25 +20,46 @@ class Panel:
     close: np.ndarray
     volume: np.ndarray
     vwap: np.ndarray
-    # The group (sector, say) of each symbol, if the data names one.
+    # What a stock belongs to at three levels, one label per symbol, if the data names it. ``groups``
+    # is the sector (a column called sector or group).
     groups: np.ndarray | None = None
+    industry: np.ndarray | None = None
+    subindustry: np.ndarray | None = None
+    # Market value, ``(days, names)``.
+    cap: np.ndarray | None = None
 
     def fields(self) -> list[np.ndarray]:
         return [np.ascontiguousarray(getattr(self, f), dtype=np.float64) for f in FIELDS]
+
+    def extra(self) -> list[np.ndarray | None]:
+        """Market value and the codes of sector, industry and subindustry, each ``(days, names)`` or
+        None, as :meth:`tickwork.Plan.evaluate` takes them. A missing label is a missing value."""
+
+        def codes(labels: np.ndarray | None) -> np.ndarray | None:
+            if labels is None:
+                return None
+            numbers = pd.factorize(np.where(labels == "", None, labels.astype(object)))[0].astype(np.float64)
+            numbers[numbers < 0] = np.nan
+            return np.ascontiguousarray(np.tile(numbers, (len(self.dates), 1)))
+
+        cap = None if self.cap is None else np.ascontiguousarray(self.cap, dtype=np.float64)
+        return [cap, *(codes(x) for x in (self.groups, self.industry, self.subindustry))]
 
     def table(self) -> pd.DataFrame:
         """One row per day and symbol."""
         days, names = self.close.shape
         columns = {"date": np.repeat(self.dates, names), "symbol": np.tile(self.symbols, days)}
-        if self.groups is not None:
-            columns["group"] = np.tile(self.groups, days)
+        labels = {"sector": self.groups, "industry": self.industry, "subindustry": self.subindustry}
+        columns |= {name: np.tile(x, days) for name, x in labels.items() if x is not None}
         columns |= {f: getattr(self, f).ravel() for f in FIELDS}
+        if self.cap is not None:
+            columns["cap"] = self.cap.ravel()
         return pd.DataFrame(columns).dropna(subset=["close"])
 
 
 def from_table(table: pd.DataFrame) -> Panel:
-    """From columns date, symbol, open, high, low, close, volume and, if there, vwap and group (or
-    sector)."""
+    """From columns date, symbol, open, high, low, close, volume and, if there, vwap, cap, sector (or
+    group), industry and subindustry. A symbol keeps the first class it is given."""
     table = table.rename(columns=str.lower)
     if "vwap" not in table:
         # Without trade data the mean of high, low and close stands in for the average price.
@@ -49,11 +70,25 @@ def from_table(table: pd.DataFrame) -> Panel:
     wide = table.pivot(index="date", columns="symbol", values=list(FIELDS)).sort_index()
     values = {f: wide[f].to_numpy(np.float64) for f in FIELDS}
     symbols = wide["close"].columns
-    named = next((c for c in ("group", "sector") if c in table), None)
-    groups = None
-    if named:
-        groups = table.groupby("symbol")[named].first().reindex(symbols).fillna("").astype(str).to_numpy()
-    return Panel(wide.index.to_numpy(), symbols.to_numpy(), groups=groups, **values)
+
+    def labels(*columns: str) -> np.ndarray | None:
+        named = next((c for c in columns if c in table), None)
+        if named is None:
+            return None
+        return table.groupby("symbol")[named].first().reindex(symbols).fillna("").astype(str).to_numpy()
+
+    cap = None
+    if "cap" in table:
+        cap = table.pivot(index="date", columns="symbol", values="cap").sort_index().to_numpy(np.float64)
+    return Panel(
+        wide.index.to_numpy(),
+        symbols.to_numpy(),
+        groups=labels("sector", "group"),
+        industry=labels("industry"),
+        subindustry=labels("subindustry"),
+        cap=cap,
+        **values,
+    )
 
 
 def load(path: str) -> Panel:
@@ -83,8 +118,18 @@ def synthetic(seed: int = 1, days: int = 750, names: int = 100) -> Panel:
         absent[: rng.integers(0, days // 4), late] = True
     bars = [np.where(absent, np.nan, x) for x in (open_, high, low, close, volume, vwap)]
     dates = pd.bdate_range("2020-01-01", periods=days).to_numpy()
-    groups = np.array([f"G{i % 5}" for i in range(names)])
-    return Panel(dates, np.array([f"S{i:04d}" for i in range(names)]), *bars, groups=groups)
+    return _classed(Panel(dates, np.array([f"S{i:04d}" for i in range(names)]), *bars))
+
+
+def _classed(panel: Panel) -> Panel:
+    """Five sectors, ten industries and twenty subindustries, each inside the one before, and a market
+    value from a made-up number of shares. Nothing is drawn at random, so the bars stay as they are."""
+    names = len(panel.symbols)
+    levels = [
+        np.array([f"{letter}{i % n}" for i in range(names)]) for letter, n in (("G", 5), ("I", 10), ("S", 20))
+    ]
+    shares = 1e6 * (1 + (37 * np.arange(names)) % 101)
+    return replace(panel, groups=levels[0], industry=levels[1], subindustry=levels[2], cap=panel.close * shares)
 
 
 def swinging(seed: int = 3, days: int = 600, names: int = 40) -> Panel:
@@ -102,4 +147,5 @@ def swinging(seed: int = 3, days: int = 600, names: int = 40) -> Panel:
     traded = 1e8 * (1 + turn * 0.8 * (day + 1) / days + 0.02 * rng.standard_normal((days, names)))
     volume = np.round(traded / vwap, -2)
     dates = pd.bdate_range("2020-01-01", periods=days).to_numpy()
-    return Panel(dates, np.array([f"S{i:04d}" for i in range(names)]), open_, high, low, close, volume, vwap)
+    symbols = np.array([f"S{i:04d}" for i in range(names)])
+    return _classed(Panel(dates, symbols, open_, high, low, close, volume, vwap))

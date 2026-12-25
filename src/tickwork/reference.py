@@ -22,7 +22,8 @@ def parse(text: str) -> tuple:
     while text[at:].strip():
         m = TOKEN.match(text, at)
         if not m:
-            raise ValueError(f"cannot read {text[at:]!r}")
+            # The text may be a formula that is not to be printed.
+            raise ValueError(f"cannot read the formula at position {at}")
         number, name, symbol = m.groups()
         tokens.append(("num", float(number)) if number else ("name", name.lower()) if name else ("sym", symbol))
         at = m.end()
@@ -151,8 +152,13 @@ ARITHMETIC = {"+": np.add, "-": np.subtract, "*": np.multiply, "/": np.divide}
 
 class Reference:
     def __init__(self, panel: Panel):
-        self.fields = {f: self.frame(x) for f, x in zip(FIELDS, panel.fields(), strict=True)}
         self.shape = panel.close.shape
+        self.fields = {f: self.frame(x) for f, x in zip(FIELDS, panel.fields(), strict=True)}
+        cap, sector, industry, subindustry = panel.extra()
+        if cap is not None:
+            self.fields["cap"] = self.frame(cap)
+        classes = {"sector": sector, "industry": industry, "subindustry": subindustry}
+        self.classes = {name: self.frame(x) for name, x in classes.items() if x is not None}
 
     def frame(self, x) -> pd.DataFrame:
         if np.ndim(x) == 0:
@@ -212,6 +218,9 @@ class Reference:
     def name(self, name: str):
         if name in self.fields:
             return self.fields[name]
+        short = name.removeprefix("indclass.")
+        if short in self.classes:
+            return self.classes[short]
         if name == "returns":
             close = self.fields["close"]
             return self.frame(close / close.shift(1) - 1)
@@ -220,10 +229,23 @@ class Reference:
             return self.rolling(ROLLING["mean"], float(name[3:]), dollars)
         raise ValueError(f"unknown name {name!r}")
 
+    def neutralize(self, x: pd.DataFrame, classes: pd.DataFrame) -> pd.DataFrame:
+        """Each value less the mean of its class that day, the class summed in instrument order."""
+        values, of = x.to_numpy(), classes.to_numpy()
+        out = np.full(self.shape, np.nan)
+        for t in range(self.shape[0]):
+            for c in np.unique(of[t][~np.isnan(of[t])]):
+                members = (of[t] == c) & ~np.isnan(values[t])
+                if members.any():
+                    out[t, members] = values[t, members] - total(values[t, members]) / members.sum()
+        return self.frame(out)
+
     def call(self, name: str, args: list):
         if name in ("min", "max") and isinstance(args[1], float):
             name = "ts_" + name
         x = args[0]
+        if name == "indneutralize":
+            return self.neutralize(self.frame(x), args[1])
         if name in ROLLING:
             return self.rolling(ROLLING[name], args[1], x)
         if name in PAIRS:

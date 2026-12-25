@@ -17,6 +17,8 @@ struct Panel {
     days: usize,
     names: usize,
     fields: [Vec<f64>; 6],
+    /// Market value and the codes of sector, industry and subindustry; the value is not sent.
+    extra: [Option<Vec<f64>>; 4],
 }
 
 #[derive(Default)]
@@ -85,10 +87,11 @@ fn list<T>(items: impl IntoIterator<Item = T>, show: impl Fn(T) -> String) -> St
     format!("[{}]", items.into_iter().map(show).collect::<Vec<_>>().join(","))
 }
 
-/// The panel file of `demo/build.py`: `TWP1`, days and names, then open, high, low, close, volume
-/// and vwap as integers, `i32::MIN` standing for a missing value.
+/// The panel file of `demo/build.py`: `TWP2`, days and names, then open, high, low, close, volume
+/// and vwap as integers, `i32::MIN` standing for a missing value, and then the codes of each
+/// stock's sector, industry and subindustry.
 fn read_panel(bytes: &[u8]) -> Option<Panel> {
-    let mut words = bytes.strip_prefix(b"TWP1")?.as_chunks::<4>().0.iter().copied();
+    let mut words = bytes.strip_prefix(b"TWP2")?.as_chunks::<4>().0.iter().copied();
     let days = u32::from_le_bytes(words.next()?) as usize;
     let names = u32::from_le_bytes(words.next()?) as usize;
     let cells = days.checked_mul(names).filter(|&n| n > 0 && n <= bytes.len() / 24)?;
@@ -105,7 +108,13 @@ fn read_panel(bytes: &[u8]) -> Option<Panel> {
         (values.len() == cells).then_some(values)
     };
     let [a, b, c, d, e, f] = scale.map(&mut field);
-    Some(Panel { days, names, fields: [a?, b?, c?, d?, e?, f?] })
+    let fields = [a?, b?, c?, d?, e?, f?];
+    let mut class = || {
+        let codes: Vec<f64> = words.by_ref().take(names).map(|w| f64::from(u32::from_le_bytes(w))).collect();
+        (codes.len() == names).then(|| codes.repeat(days))
+    };
+    let extra = [None, Some(class()?), Some(class()?), Some(class()?)];
+    Some(Panel { days, names, fields, extra })
 }
 
 /// Loads a panel and forgets the formulas tried before.
@@ -134,6 +143,7 @@ fn evaluate(panel: &Panel, text: &[u8]) -> Result<(Vec<String>, Signals), String
         days: panel.days,
         names: panel.names,
         fields: std::array::from_fn(|i| panel.fields[i].as_slice()),
+        extra: std::array::from_fn(|i| panel.extra[i].as_deref()),
     };
     let signals = tickwork_alpha::evaluate(&plan, &inputs).map_err(|e| e.0)?;
     Ok((formulas, (plan, signals)))

@@ -25,13 +25,15 @@ UNITS = [(100, False), (100, False), (100, False), (100, False), (100, True), (1
 def panel() -> None:
     """The bars of ``tickwork sample``, as integers that give back the same doubles."""
     bars = data.synthetic(seed=1, days=750, names=100)
-    parts = [b"TWP1", struct.pack("<II", *bars.close.shape)]
+    parts = [b"TWP2", struct.pack("<II", *bars.close.shape)]
     for values, (unit, coarse) in zip(bars.fields(), UNITS, strict=True):
         scaled = np.rint(values / unit if coarse else values * unit)
         back = scaled * unit if coarse else scaled / unit
         if not np.array_equal(back, values, equal_nan=True):
             raise ValueError("a bar does not survive being written as integers")
         parts.append(np.where(np.isnan(scaled), MISSING, scaled).astype("<i4").tobytes())
+    # Sector, industry and subindustry: a code for each stock.
+    parts += [codes[0].astype("<u4").tobytes() for codes in bars.extra()[1:]]
     (OUT / "panel.bin").write_bytes(b"".join(parts))
 
 
