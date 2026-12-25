@@ -88,7 +88,7 @@ fn list<T>(items: impl IntoIterator<Item = T>, show: impl Fn(T) -> String) -> St
 /// The panel file of `demo/build.py`: `TWP1`, days and names, then open, high, low, close, volume
 /// and vwap as integers, `i32::MIN` standing for a missing value.
 fn read_panel(bytes: &[u8]) -> Option<Panel> {
-    let mut words = bytes.strip_prefix(b"TWP1")?.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]);
+    let mut words = bytes.strip_prefix(b"TWP1")?.as_chunks::<4>().0.iter().copied();
     let days = u32::from_le_bytes(words.next()?) as usize;
     let names = u32::from_le_bytes(words.next()?) as usize;
     let cells = days.checked_mul(names).filter(|&n| n > 0 && n <= bytes.len() / 24)?;
