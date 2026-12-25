@@ -1,83 +1,102 @@
-alpha,result,largest_relative_difference,cells_with_a_value,bars
-alpha001,agrees,0,2811,plain
-alpha002,agrees,0,3049,plain
-alpha003,agrees,0,1679,plain
-alpha004,agrees,0,3034,plain
-alpha005,agrees,0,3019,plain
-alpha006,agrees,0,3019,plain
-alpha007,agrees,0,2869,plain
-alpha008,agrees,0,2957,plain
-alpha009,agrees,0,3079,plain
-alpha010,agrees,0,3094,plain
-alpha011,agrees,0,3109,plain
-alpha012,agrees,0,3139,plain
-alpha013,agrees,0,3094,plain
-alpha014,agrees,0,3019,plain
-alpha015,agrees,0,294,plain
-alpha016,agrees,0,3094,plain
-alpha017,agrees,0,2809,plain
-alpha018,agrees,0,3019,plain
-alpha019,agrees,0,460,plain
-alpha020,agrees,0,3139,plain
-alpha021,agrees,0,2934,plain
-alpha022,agrees,0,2869,plain
-alpha023,agrees,0,2869,plain
-alpha024,agrees,0,834,plain
-alpha025,agrees,0,2869,plain
-alpha026,agrees,0,2688,plain
-alpha027,agrees,0,1041,plain
-alpha028,agrees,0,2809,plain
-alpha029,agrees,0,2989,plain
-alpha030,agrees,0,2869,plain
-alpha031,agrees,0,2704,plain
-alpha032,agrees,0,557,plain
-alpha033,agrees,0,3154,plain
-alpha034,agrees,0,3079,plain
-alpha035,agrees,0,2674,plain
-alpha036,agrees,0,834,plain
-alpha037,agrees,0,826,plain
-alpha038,agrees,0,3019,plain
-alpha039,agrees,0,460,plain
-alpha040,agrees,0,3019,plain
-alpha041,agrees,7.11e-12,3154,plain
-alpha042,agrees,0,3154,plain
-alpha043,agrees,0,2584,plain
-alpha044,agrees,0,3093,plain
-alpha045,agrees,0,2768,plain
-alpha046,agrees,0,2977,plain
-alpha047,agrees,0,2869,plain
-alpha049,agrees,0,2976,plain
-alpha050,agrees,0,443,plain
-alpha051,agrees,0,2976,plain
-alpha052,agrees,0,520,plain
-alpha053,agrees,0,3029,plain
-alpha054,agrees,4.41e-16,3154,plain
-alpha055,agrees,0,2873,plain
-alpha057,agrees,0,2704,plain
-alpha060,agrees,0,3019,plain
-alpha061,agrees,0,866,plain
-alpha062,agrees,0,2439,plain
-alpha064,agrees,0,1285,plain
-alpha065,agrees,0,2117,plain
-alpha066,agrees,0,2684,plain
-alpha068,agrees,0,235,plain
-alpha071,agrees,0,596,plain
-alpha072,agrees,0,2077,plain
-alpha073,agrees,0,2869,plain
-alpha074,agrees,0,1018,plain
-alpha075,agrees,0,826,plain
-alpha077,agrees,0,2481,plain
-alpha078,agrees,2.12e-16,649,plain
-alpha081,agrees,0,597,plain
-alpha083,agrees,0,3051,plain
-alpha084,agrees,2.19e-16,2659,plain
-alpha085,agrees,1.83e-16,2489,plain
-alpha086,agrees,0,2327,plain
-alpha088,agrees,0,1816,plain
-alpha092,agrees,0,79,plain
-alpha094,agrees,1.57e-16,1996,plain
-alpha095,agrees,0,2022,plain
-alpha096,agrees,0,13352,swinging
-alpha098,agrees,0,1100,plain
-alpha099,agrees,0,1947,plain
-alpha101,agrees,0,3154,plain
+alpha,inputs,result,largest_relative_difference,cells_with_a_value,bars
+alpha001,price and volume,agrees,0,2811,plain
+alpha002,price and volume,agrees,0,3049,plain
+alpha003,price and volume,agrees,0,1679,plain
+alpha004,price and volume,agrees,0,3034,plain
+alpha005,price and volume,agrees,0,3019,plain
+alpha006,price and volume,agrees,0,3019,plain
+alpha007,price and volume,agrees,0,2869,plain
+alpha008,price and volume,agrees,0,2957,plain
+alpha009,price and volume,agrees,0,3079,plain
+alpha010,price and volume,agrees,0,3094,plain
+alpha011,price and volume,agrees,0,3109,plain
+alpha012,price and volume,agrees,0,3139,plain
+alpha013,price and volume,agrees,0,3094,plain
+alpha014,price and volume,agrees,0,3019,plain
+alpha015,price and volume,agrees,0,294,plain
+alpha016,price and volume,agrees,0,3094,plain
+alpha017,price and volume,agrees,0,2809,plain
+alpha018,price and volume,agrees,0,3019,plain
+alpha019,price and volume,agrees,0,460,plain
+alpha020,price and volume,agrees,0,3139,plain
+alpha021,price and volume,agrees,0,2934,plain
+alpha022,price and volume,agrees,0,2869,plain
+alpha023,price and volume,agrees,0,2869,plain
+alpha024,price and volume,agrees,0,834,plain
+alpha025,price and volume,agrees,0,2869,plain
+alpha026,price and volume,agrees,0,2688,plain
+alpha027,price and volume,agrees,0,1041,plain
+alpha028,price and volume,agrees,0,2809,plain
+alpha029,price and volume,agrees,0,2989,plain
+alpha030,price and volume,agrees,0,2869,plain
+alpha031,price and volume,agrees,0,2704,plain
+alpha032,price and volume,agrees,0,557,plain
+alpha033,price and volume,agrees,0,3154,plain
+alpha034,price and volume,agrees,0,3079,plain
+alpha035,price and volume,agrees,0,2674,plain
+alpha036,price and volume,agrees,0,834,plain
+alpha037,price and volume,agrees,0,826,plain
+alpha038,price and volume,agrees,0,3019,plain
+alpha039,price and volume,agrees,0,460,plain
+alpha040,price and volume,agrees,0,3019,plain
+alpha041,price and volume,agrees,7.75e-13,3154,plain
+alpha042,price and volume,agrees,0,3154,plain
+alpha043,price and volume,agrees,0,2584,plain
+alpha044,price and volume,agrees,0,3093,plain
+alpha045,price and volume,agrees,0,2768,plain
+alpha046,price and volume,agrees,0,2977,plain
+alpha047,price and volume,agrees,0,2869,plain
+alpha048,classes or market value,agrees,0,2640,plain
+alpha049,price and volume,agrees,0,2976,plain
+alpha050,price and volume,agrees,0,443,plain
+alpha051,price and volume,agrees,0,2976,plain
+alpha052,price and volume,agrees,0,520,plain
+alpha053,price and volume,agrees,0,3029,plain
+alpha054,price and volume,agrees,4.25e-16,3154,plain
+alpha055,price and volume,agrees,0,2873,plain
+alpha056,classes or market value,agrees,0,15082,plain
+alpha057,price and volume,agrees,0,2704,plain
+alpha058,classes or market value,agrees,0,14919,plain
+alpha059,classes or market value,agrees,0,13886,plain
+alpha060,price and volume,agrees,0,3019,plain
+alpha061,price and volume,agrees,0,866,plain
+alpha062,price and volume,agrees,0,2439,plain
+alpha063,classes or market value,agrees,0,3001,plain
+alpha064,price and volume,agrees,0,1285,plain
+alpha065,price and volume,agrees,0,2117,plain
+alpha066,price and volume,agrees,0,2684,plain
+alpha067,classes or market value,agrees,2.13e-16,13326,plain
+alpha068,price and volume,agrees,0,235,plain
+alpha069,classes or market value,agrees,1.96e-16,13495,plain
+alpha070,classes or market value,agrees,2.1e-16,9821,plain
+alpha071,price and volume,agrees,0,596,plain
+alpha072,price and volume,agrees,0,2077,plain
+alpha073,price and volume,agrees,0,2869,plain
+alpha074,price and volume,agrees,0,1018,plain
+alpha075,price and volume,agrees,0,826,plain
+alpha076,classes or market value,agrees,0,6616,plain
+alpha077,price and volume,agrees,0,2481,plain
+alpha078,price and volume,agrees,2.12e-16,649,plain
+alpha079,classes or market value,agrees,0,5266,plain
+alpha080,classes or market value,agrees,1.89e-16,14518,plain
+alpha081,price and volume,agrees,0,597,plain
+alpha082,classes or market value,agrees,0,13261,plain
+alpha083,price and volume,agrees,0,3051,plain
+alpha084,price and volume,agrees,2.19e-16,2659,plain
+alpha085,price and volume,agrees,1.83e-16,2489,plain
+alpha086,price and volume,agrees,0,2327,plain
+alpha087,classes or market value,agrees,0,8171,plain
+alpha088,price and volume,agrees,0,1816,plain
+alpha089,classes or market value,agrees,0,13807,plain
+alpha090,classes or market value,agrees,1.97e-16,10827,plain
+alpha091,classes or market value,agrees,0,13261,plain
+alpha092,price and volume,agrees,0,79,plain
+alpha093,classes or market value,agrees,0,7545,plain
+alpha094,price and volume,agrees,1.57e-16,1996,plain
+alpha095,price and volume,agrees,0,2022,plain
+alpha096,price and volume,agrees,0,13352,swinging
+alpha097,classes or market value,agrees,0,587,plain
+alpha098,price and volume,agrees,0,1100,plain
+alpha099,price and volume,agrees,0,1947,plain
+alpha100,classes or market value,agrees,0,12985,plain
+alpha101,price and volume,agrees,0,3154,plain
