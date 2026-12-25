@@ -30,6 +30,8 @@ jobs:
       - run: cargo test --release
       - name: A spoilt day over UDP, the book compared after every message
         run: cargo run --release --bin feed
+      - name: Many instruments on one account behind the risk gate, twice the same
+        run: cargo run --release --bin desk -- --loss 300
       - name: Model-check the queue
         run: RUSTFLAGS="--cfg loom" cargo test --release -p tickwork-core --test spsc_loom
 

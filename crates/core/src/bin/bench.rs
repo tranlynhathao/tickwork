@@ -25,6 +25,7 @@ use tickwork_core::hist::Histogram;
 use tickwork_core::itch::{self, Frames};
 use tickwork_core::live::{Trader, Wire};
 use tickwork_core::mold::{END_OF_SESSION, HEADER, Header, Store};
+use tickwork_core::risk::Limits;
 use tickwork_core::udp::{self, Line, Receiver, SESSION};
 use tickwork_core::{spsc, synth};
 
@@ -336,11 +337,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // The same again with every order passing the risk gate, under limits wide enough to let all by.
+    let limits = Limits { position: 1_000_000, gross: i64::MAX / 4, loss: i64::MAX / 4 };
+    let mut trader = Trader::with_limits(instruments, 100, limits);
+    let (mut checked, mut passed) = (Histogram::default(), 0);
+    for frame in Frames::new(&data).filter_map(Result::ok) {
+        let t = Instant::now();
+        let sent = trader.on_frame(frame, |order| {
+            std::hint::black_box(order);
+        });
+        if sent > 0 {
+            checked.record(t.elapsed().as_nanos() as u64);
+            passed += sent as u64;
+        }
+    }
+    assert_eq!(passed, orders, "limits that never bind change no order");
+
     let mut queued = Vec::new();
     for &rate in &rates {
         queued.push((format!("queue at {rate} messages/s"), through_queue(&data, rate)));
     }
     queued.push(("tick to order, one thread".to_string(), alone));
+    queued.push(("tick to order with the risk gate, one thread".to_string(), checked));
     for &rate in &rates {
         let (h, _) = tick_to_order(&data, instruments, rate);
         queued.push((format!("tick to order, queues at {rate} messages/s"), h));

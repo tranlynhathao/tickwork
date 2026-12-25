@@ -116,6 +116,20 @@ pub trait Strategy {
     fn on_event(&mut self, now: u64, event: &Event, gateway: &mut Gateway);
 }
 
+/// What stands between a strategy and the wire on the trader's side, such as [`crate::risk::Gate`].
+/// `()` lets everything through.
+pub trait Client {
+    /// The strategy is about to be told this.
+    fn told(&mut self, _event: &Event) {}
+
+    /// Whether this may be sent. A new order that may not is reported back to the strategy as done.
+    fn may_send(&mut self, _command: &Command) -> bool {
+        true
+    }
+}
+
+impl Client for () {}
+
 /// An order of the strategy resting at the exchange.
 #[derive(Clone, Debug)]
 pub struct Resting {
@@ -250,33 +264,58 @@ impl Sim {
         for message in messages.into_iter().filter(|m| m.header.locate == locate) {
             clock = message.header.timestamp.max(clock);
             self.until(clock, strategy, &mut gateway);
-            let effect = self.book.apply(&message);
-            self.on_market(clock, effect);
-            self.publish(clock);
+            self.market(clock, &message);
             watch(clock, self);
         }
         self.until(u64::MAX, strategy, &mut gateway);
     }
 
+    /// Takes one message of the instrument at time `clock`, which does not go back.
+    pub fn market(&mut self, clock: u64, message: &Message<'_>) {
+        let effect = self.book.apply(message);
+        self.on_market(clock, effect);
+        self.publish(clock);
+    }
+
+    /// When the next order reaches the exchange or the next event the strategy; `u64::MAX` if
+    /// nothing is on its way.
+    pub fn next_due(&self) -> u64 {
+        self.commands.next_time().min(self.events.next_time())
+    }
+
+    /// Sends a cancel at `now` that the strategy did not ask for.
+    pub fn cancel(&mut self, now: u64, order: u64) {
+        self.commands.send(now, Command::Cancel(order));
+    }
+
     /// Delivers what is due before `time`: orders to the exchange, events to the strategy.
     fn until(&mut self, time: u64, strategy: &mut impl Strategy, gateway: &mut Gateway) {
-        loop {
-            let (order, event) = (self.commands.next_time(), self.events.next_time());
-            if order.min(event) >= time {
-                return;
-            }
-            if order <= event {
-                let (now, command) = self.commands.queue.pop_front().expect("it has a time");
-                self.on_command(now, command);
-                self.publish(now);
-            } else {
-                let (now, event) = self.events.queue.pop_front().expect("it has a time");
-                strategy.on_event(now, &event, gateway);
-                for command in gateway.out.drain(..) {
-                    let arrives = self.commands.send(now, command);
-                    if let Command::Submit { order, side, price, shares } = command {
-                        self.report.orders.push(Sent { sent: now, arrives, order, side, price, shares });
+        while self.next_due() < time {
+            self.step(strategy, gateway, &mut ());
+        }
+    }
+
+    /// Delivers the one thing due next.
+    pub fn step(&mut self, strategy: &mut impl Strategy, gateway: &mut Gateway, client: &mut impl Client) {
+        let (order, event) = (self.commands.next_time(), self.events.next_time());
+        if order <= event {
+            let Some((now, command)) = self.commands.queue.pop_front() else { return };
+            self.on_command(now, command);
+            self.publish(now);
+        } else {
+            let Some((now, event)) = self.events.queue.pop_front() else { return };
+            client.told(&event);
+            strategy.on_event(now, &event, gateway);
+            for command in gateway.out.drain(..) {
+                if !client.may_send(&command) {
+                    if let Command::Submit { order, .. } = command {
+                        self.events.send(now, Event::Done(order));
                     }
+                    continue;
+                }
+                let arrives = self.commands.send(now, command);
+                if let Command::Submit { order, side, price, shares } = command {
+                    self.report.orders.push(Sent { sent: now, arrives, order, side, price, shares });
                 }
             }
         }

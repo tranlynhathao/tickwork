@@ -6,6 +6,7 @@
 use crate::backtest::{Command, Event, Gateway, Maker, Quote, Strategy};
 use crate::book::Book;
 use crate::itch::{self, Side};
+use crate::risk::{Gate, Limits};
 
 /// An order on the wire: kind (`S` submit, `C` cancel), side, stock locate, shares, order number
 /// and price, little-endian.
@@ -34,6 +35,8 @@ pub struct Trader {
     traders: Vec<(Quote, Maker)>,
     gateway: Gateway,
     pending: Vec<Command>,
+    /// Asked before every order, if set.
+    risk: Option<Gate>,
 }
 
 impl Trader {
@@ -46,7 +49,13 @@ impl Trader {
                 .collect(),
             gateway: Gateway::default(),
             pending: Vec::with_capacity(8),
+            risk: None,
         }
+    }
+
+    /// The same, with every order passing a risk gate on its way out.
+    pub fn with_limits(instruments: u16, size: u32, limits: Limits) -> Self {
+        Trader { risk: Some(Gate::new(limits)), ..Trader::new(instruments, size) }
     }
 
     /// Takes one ITCH message and hands every order it leads to to `send`. Returns how many.
@@ -61,14 +70,27 @@ impl Trader {
             return 0;
         }
         *seen = quote;
+        if let (Some(gate), Some(mid)) = (&mut self.risk, quote.mid()) {
+            gate.mark(locate, mid);
+        }
         let now = message.header.timestamp;
         maker.on_event(now, &Event::Quote(quote), &mut self.gateway);
         self.pending.extend(self.gateway.drain());
-        let mut sent = 0;
-        while let Some(&command) = self.pending.get(sent) {
+        let (mut next, mut sent) = (0, 0);
+        while let Some(&command) = self.pending.get(next) {
+            next += 1;
+            if let (Some(gate), Command::Submit { order, side, price, shares }) = (&mut self.risk, command)
+                && gate.submit(locate, order, side, price, shares).is_err()
+            {
+                maker.on_event(now, &Event::Done(order), &mut self.gateway);
+                continue;
+            }
             send(encode(locate, command));
             sent += 1;
             if let Command::Cancel(order) = command {
+                if let Some(gate) = &mut self.risk {
+                    gate.done(locate, order);
+                }
                 maker.on_event(now, &Event::Done(order), &mut self.gateway);
                 maker.on_event(now, &Event::Quote(quote), &mut self.gateway);
                 self.pending.extend(self.gateway.drain());
