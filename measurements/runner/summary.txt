@@ -1,16 +1,23 @@
 input: generated: seed 1, 500 instruments; 3000502 messages, 95067617 bytes
 threads: threads pinned with sched_setaffinity
-clock step: 10 ns
+clock step: 19 ns
 tick to order: 258168 orders, one trader on each of 500 instruments
-parse: 94.5 M messages/s best of 7, 94.2 median
-parse and book: 14.9 M messages/s best of 7, 14.1 median
+packet to order at 50000 messages/s: 106825 orders, 0 requests, 0 messages held for an earlier one
+packet to order at 100000 messages/s: 106825 orders, 0 requests, 0 messages held for an earlier one
+parse: 62.1 M messages/s best of 7, 61.2 median
+parse and book: 9.9 M messages/s best of 7, 9.7 median
 
 what,messages,p50_ns,p99_ns,p999_ns,max_ns
-one message one thread,3000502,91,403,1263,37927
-queue at 500000 messages/s,3000502,197,1775,9087,850161
-queue at 2000000 messages/s,3000502,177,1933311,4653055,4665229
-tick to order one thread,134956,120,1295,4159,41473
-tick to order queues at 500000 messages/s,134956,263,38911,172031,244200
-tick to order queues at 2000000 messages/s,134956,221,3080191,3158856,3158856
+one message one thread,3000502,209,463,1679,87857
+queue at 500000 messages/s,3000502,399,3199,14847,1506748
+queue at 2000000 messages/s,3000502,299,7143423,9699327,9915503
+tick to order one thread,134956,235,1679,3999,47514
+tick to order queues at 500000 messages/s,134956,471,8575,425983,1375352
+tick to order queues at 2000000 messages/s,134956,407,9699327,10000855,10000855
+packet due to order sent UDP loopback at 50000 messages/s,59205,13695,21247,27135,87472
+packet read to order sent UDP loopback at 50000 messages/s,59205,9727,17151,21247,74038
+packet due to order sent UDP loopback at 100000 messages/s,59205,14335,23551,39935,100205
+packet read to order sent UDP loopback at 100000 messages/s,59205,10239,14207,19967,93785
 CPU(s):                                  4
-Model name:                              AMD EPYC 9V45 96-Core Processor
+Model name:                              INTEL(R) XEON(R) PLATINUM 8573C
+CPU(s) scaling MHz:                      135%
