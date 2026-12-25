@@ -31,5 +31,9 @@ line-length = 115
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
+[tool.ruff.lint.per-file-ignores]
+# The page is written as the HTML it becomes.
+"src/tickwork/report.py" = ["E501"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

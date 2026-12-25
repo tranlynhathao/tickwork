@@ -1,4 +1,4 @@
-"""``tickwork sample | eval | backtest | paper``."""
+"""``tickwork sample | eval | report | backtest | paper``."""
 
 import argparse
 import hashlib
@@ -9,6 +9,8 @@ from pathlib import Path
 
 import tickwork
 from tickwork import data, paper, research
+from tickwork import report as reporting
+from tickwork.examples import EXAMPLES
 
 
 def _fingerprint(panel: data.Panel) -> str:
@@ -43,6 +45,26 @@ def _score(args, panel: data.Panel, formulas: list[str]) -> None:
         "ratio is real after\nallowing for that many tries; below 0.95 it is not told apart from luck. "
         "No costs are counted."
     )
+
+
+def _report(args) -> None:
+    panel = data.load(args.data)
+    formulas = list(paper.formulas().values()) if args.paper else args.formula or list(EXAMPLES.values())
+    settings = reporting.Settings(
+        delay=args.delay,
+        cost_bps=args.cost_bps,
+        train=args.train,
+        test=args.test,
+        method=args.method,
+        neutralize=not args.no_neutralize,
+    )
+    found = reporting.study(panel, formulas, settings, research.Ledger(args.ledger), _fingerprint(panel))
+    Path(args.out).write_text(reporting.render(found), encoding="utf-8")
+    main = found["methods"][args.method]
+    line = f"walk-forward Sharpe {main['gross_sharpe']:.2f} before costs, {main['net_sharpe']:.2f} after"
+    if found["overfit"]:
+        line += f"; probability of backtest overfitting {found['overfit']['pbo']:.0%}"
+    print(f"{line}; {found['trials']} trials\n{args.out}")
 
 
 def _backtest(args) -> None:
@@ -89,6 +111,18 @@ def main() -> None:
     ev = sub.add_parser("eval", parents=[scoring], help="score formulas on a Parquet, Arrow or CSV file")
     ev.add_argument("data")
     ev.add_argument("formula", nargs="+")
+    rp = sub.add_parser(
+        "report", parents=[scoring], help="walk-forward, costs, combination and overfitting, as one HTML page"
+    )
+    rp.add_argument("data")
+    rp.add_argument("formula", nargs="*", help="the project's ten examples if none is given")
+    rp.add_argument("--paper", action="store_true", help="the formulas of the paper, from your own copy")
+    rp.add_argument("--out", default="report.html")
+    rp.add_argument("--cost-bps", type=float, default=5.0, help="cost of each trade, hundredths of a percent")
+    rp.add_argument("--train", type=int, default=252, help="days each fit looks back")
+    rp.add_argument("--test", type=int, default=63, help="days each fit is used")
+    rp.add_argument("--method", choices=list(research.METHODS), default="ic")
+    rp.add_argument("--no-neutralize", action="store_true", help="keep the bets between groups")
     bt = sub.add_parser("backtest", help="replay one instrument against a built-in strategy")
     bt.add_argument("--itch", help="an uncompressed ITCH 5.0 file")
     bt.add_argument("--symbol")
@@ -109,6 +143,8 @@ def main() -> None:
         data.synthetic(args.seed, args.days, args.names).table().to_parquet(args.out, index=False)
     elif args.command == "eval":
         _score(args, data.load(args.data), args.formula)
+    elif args.command == "report":
+        _report(args)
     elif args.command == "backtest":
         _backtest(args)
     elif args.action == "fetch":

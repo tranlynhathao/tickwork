@@ -20,6 +20,8 @@ class Panel:
     close: np.ndarray
     volume: np.ndarray
     vwap: np.ndarray
+    # The group (sector, say) of each symbol, if the data names one.
+    groups: np.ndarray | None = None
 
     def fields(self) -> list[np.ndarray]:
         return [np.ascontiguousarray(getattr(self, f), dtype=np.float64) for f in FIELDS]
@@ -28,12 +30,15 @@ class Panel:
         """One row per day and symbol."""
         days, names = self.close.shape
         columns = {"date": np.repeat(self.dates, names), "symbol": np.tile(self.symbols, days)}
+        if self.groups is not None:
+            columns["group"] = np.tile(self.groups, days)
         columns |= {f: getattr(self, f).ravel() for f in FIELDS}
         return pd.DataFrame(columns).dropna(subset=["close"])
 
 
 def from_table(table: pd.DataFrame) -> Panel:
-    """From columns date, symbol, open, high, low, close, volume and, if there, vwap."""
+    """From columns date, symbol, open, high, low, close, volume and, if there, vwap and group (or
+    sector)."""
     table = table.rename(columns=str.lower)
     if "vwap" not in table:
         # Without trade data the mean of high, low and close stands in for the average price.
@@ -43,7 +48,12 @@ def from_table(table: pd.DataFrame) -> Panel:
         raise ValueError(f"columns missing: {', '.join(sorted(missing))}")
     wide = table.pivot(index="date", columns="symbol", values=list(FIELDS)).sort_index()
     values = {f: wide[f].to_numpy(np.float64) for f in FIELDS}
-    return Panel(wide.index.to_numpy(), wide["close"].columns.to_numpy(), **values)
+    symbols = wide["close"].columns
+    named = next((c for c in ("group", "sector") if c in table), None)
+    groups = None
+    if named:
+        groups = table.groupby("symbol")[named].first().reindex(symbols).fillna("").astype(str).to_numpy()
+    return Panel(wide.index.to_numpy(), symbols.to_numpy(), groups=groups, **values)
 
 
 def load(path: str) -> Panel:
@@ -73,7 +83,8 @@ def synthetic(seed: int = 1, days: int = 750, names: int = 100) -> Panel:
         absent[: rng.integers(0, days // 4), late] = True
     bars = [np.where(absent, np.nan, x) for x in (open_, high, low, close, volume, vwap)]
     dates = pd.bdate_range("2020-01-01", periods=days).to_numpy()
-    return Panel(dates, np.array([f"S{i:04d}" for i in range(names)]), *bars)
+    groups = np.array([f"G{i % 5}" for i in range(names)])
+    return Panel(dates, np.array([f"S{i:04d}" for i in range(names)]), *bars, groups=groups)
 
 
 def swinging(seed: int = 3, days: int = 600, names: int = 40) -> Panel:
