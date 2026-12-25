@@ -33,6 +33,7 @@ export async function engine(wasm) {
     costs: (formula, { capital = 1e6, halfSpreadBps = 5, impact = 1, borrowPercent = 0.5, maxShare = 0.05 } = {}) =>
       json(send("tw_costs", text(formula), capital, halfSpreadBps, impact, borrowPercent, maxShare)),
     day: (seed, messages, gapUs) => x.tw_day(seed, messages, gapUs),
+    join: ({ permille = 500, delayUs = 2e6, columns = 600 }) => json(take(x.tw_join(permille, delayUs, columns))),
     replay: ({ strategy = 0, size = 200, limit = 600, back = 0, feedUs = 20, orderUs = 30, columns = 600 }) =>
       json(take(x.tw_replay(strategy, size, limit, back, feedUs, orderUs, columns))),
   };

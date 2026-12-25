@@ -61,8 +61,19 @@ for (const { formula, params, yearly, curve, aware } of want.costs) {
 }
 console.log(`${want.costs.length} cost accounts agree to 1e-9`);
 
-// Backtests: the same orders and fills.
+// Coming in late: with a picture the book is the one read from the start, without one it is not.
 tw.day(want.day.seed, want.day.messages, want.day.gap_us);
+for (const permille of [0, 1, 100, 500, 900, 999, 1000]) {
+  for (const delayUs of [0, 2e6, 4e9]) {
+    const late = tw.join({ permille, delayUs });
+    assert.ok(late.equal, `book from the picture, joining at ${permille}/1000 after ${delayUs} µs`);
+    assert.ok(late.pictured.every((wrong) => !wrong), `shares wrong, ${permille}/1000`);
+    if (permille === 500) assert.ok(late.unknown > 0 && late.listening.at(-1) >= 0);
+  }
+}
+console.log("late joiners with a picture hold the same book");
+
+// Backtests: the same orders and fills.
 for (const { params, digest, orders, fills, value, fees } of want.replays) {
   const run = tw.replay(params);
   assert.deepEqual(

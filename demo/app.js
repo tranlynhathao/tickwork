@@ -283,6 +283,79 @@ function market(tw) {
   };
 }
 
+// Two late listeners to the same day, by how much of the book each has wrong.
+function late(tw) {
+  const canvas = $("catch"), slider = $("join-at");
+  let run;
+
+  function draw() {
+    const { g, w, h } = surface(canvas);
+    const pad = { left: 64, right: 8, top: 18, bottom: 22 };
+    const high = Math.max(1, ...run.shares, ...run.listening.map((v) => v ?? 0));
+    const first = run.time[0], span = run.time.at(-1) - first || 1;
+    const x = (t) => pad.left + ((t - first) / span) * (w - pad.left - pad.right);
+    const y = (v) => pad.top + (1 - v / high) * (h - pad.top - pad.bottom);
+    g.fillStyle = css("--soft");
+    g.strokeStyle = css("--line");
+    g.textAlign = "right";
+    g.textBaseline = "middle";
+    const rough = high / 4;
+    const scale = 10 ** Math.floor(Math.log10(rough));
+    const grid = scale * [1, 2, 5, 10].find((k) => k * scale >= rough);
+    for (let v = 0; v <= high; v += grid) {
+      g.beginPath();
+      g.moveTo(pad.left, y(v));
+      g.lineTo(w - pad.right, y(v));
+      g.stroke();
+      g.fillText(shares(v), pad.left - 8, y(v));
+    }
+    g.textBaseline = "alphabetic";
+    g.textAlign = "left";
+    g.fillText("start of the day", pad.left, h - 5);
+    g.textAlign = "right";
+    g.fillText(`${Math.round(span / 1e9)} seconds later`, w - pad.right, h - 5);
+    for (const [t, name, align] of [[run.joined, "join", "right"], [run.arrived, "picture arrives", "left"]]) {
+      g.strokeStyle = css("--soft");
+      g.beginPath();
+      g.moveTo(x(t), pad.top);
+      g.lineTo(x(t), h - pad.bottom);
+      g.stroke();
+      g.textAlign = align;
+      g.fillText(name, x(t) + (align === "left" ? 3 : -3), pad.top - 5);
+    }
+    for (const [values, colour, width] of [[run.shares, "--soft", 1], [run.listening, "--bid", 2], [run.pictured, "--ours", 3]]) {
+      g.strokeStyle = css(colour);
+      g.lineWidth = width;
+      g.globalAlpha = colour === "--soft" ? 0.5 : 1;
+      g.beginPath();
+      let drawing = false;
+      values.forEach((v, i) => {
+        if (v === null) return;
+        g[drawing ? "lineTo" : "moveTo"](x(run.time[i]), y(v));
+        drawing = true;
+      });
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+  }
+
+  function again() {
+    const delayUs = Number(document.querySelector("input[name=wait]:checked").value);
+    run = tw.join({ permille: Number(slider.value), delayUs });
+    const last = run.listening.at(-1);
+    $("caught").textContent = `The picture held ${shares(run.orders)} waiting orders in ${shares(run.bytes)} bytes; ${shares(run.held)} messages were kept while it travelled. `
+      + (run.equal ? "From then on the book is the same as one read from the start, after every message." : "The two books differ.")
+      + ` Only listening, ${shares(run.unknown)} messages were about orders never seen, and ${shares(last)} shares are still wrong at the end.`;
+    draw();
+  }
+
+  slider.oninput = again;
+  document.querySelectorAll("#wait input").forEach((input) => (input.onchange = again));
+  $("late").hidden = false;
+  again();
+  return draw;
+}
+
 // The joiner keeps a minus sign on the same line as its number.
 const dollars = (v) => `${v < 0 ? "−\u2060" : "+"}$${Math.abs(Math.round(v)).toLocaleString("en-US")}`;
 const unsigned = (v) => dollars(v).replace("+", "");
@@ -526,6 +599,8 @@ async function start() {
   const tw = await engine(await load("data/tickwork.wasm"));
   $("market").hidden = false;
   const redrawMarket = market(tw);
+  // The same day is still loaded in the engine.
+  const redrawLate = late(tw);
   $("status").hidden = true;
   const size = tw.panel(await load("data/panel.bin"));
   $("research").hidden = false;
@@ -537,6 +612,7 @@ async function start() {
     cancelAnimationFrame(pending);
     pending = requestAnimationFrame(() => {
       redrawMarket();
+      redrawLate();
       formulas.redraw();
     });
   };

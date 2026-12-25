@@ -64,6 +64,31 @@
       market. The strategies show the machinery; they are not a way to make money.</p>
   </section>
 
+  <section id="late" hidden aria-labelledby="late-h">
+    <h2 id="late-h">Start listening late, and catch up</h2>
+    <p>A feed only says what changes. Come in during the day and you do not know what was already waiting. Here two listeners
+      join at the same moment: one only listens; the other also asks for a picture of the book, keeps what arrives meanwhile,
+      and carries on from the first message the picture does not hold.</p>
+    <label class="slide">They join here <input id="join-at" type="range" min="50" max="900" value="350"></label>
+    <fieldset id="wait">
+      <legend>The picture arrives after</legend>
+      <label><input type="radio" name="wait" value="100000"><span>0.1 s</span></label>
+      <label><input type="radio" name="wait" value="5000000" checked><span>5 s</span></label>
+      <label><input type="radio" name="wait" value="30000000"><span>30 s</span></label>
+    </fieldset>
+    <figure>
+      <canvas id="catch" role="img" aria-label="Shares each late listener has wrong over time"></canvas>
+      <figcaption class="key">
+        <span><i class="line before"></i>only listening</span>
+        <span><i class="line kept"></i>with a picture</span>
+        <span><i class="line all"></i>all the shares waiting</span>
+      </figcaption>
+    </figure>
+    <p id="caught"></p>
+    <p class="note">The vertical axis is shares held wrongly, price by price. This runs the same code as the network receiver,
+      without the network: no packet is lost here.</p>
+  </section>
+
   <section id="research" hidden aria-labelledby="research-h">
     <h2 id="research-h">Does the profit survive the costs of trading?</h2>
     <p>A rule for picking stocks can look good on paper and still lose money, because every trade costs something. Type a rule

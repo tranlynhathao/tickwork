@@ -12,6 +12,7 @@ use tickwork_alpha::score;
 use tickwork_core::backtest::{Config, Imbalance, Maker, Sim};
 use tickwork_core::book::Book;
 use tickwork_core::itch::{self, Side};
+use tickwork_core::join::{self, Listing};
 use tickwork_core::synth::{self, TICK};
 
 struct Panel {
@@ -317,6 +318,92 @@ pub unsafe extern "C" fn tw_costs(
             yearly(&net),
             number(book.size.iter().sum::<f64>() / book.size.len() as f64),
             number(book.traded.iter().sum::<f64>() / book.traded.len() as f64),
+        );
+        answer(out.as_bytes())
+    })
+}
+
+/// Shares that two books disagree on, price by price, over both sides of the one instrument.
+fn apart(a: &Book, b: &Book) -> u64 {
+    let mut wrong = 0;
+    for side in [Side::Buy, Side::Sell] {
+        let mut levels: BTreeMap<u32, i64> = a.levels(1, side).map(|l| (l.price, l.shares as i64)).collect();
+        for level in b.levels(1, side) {
+            *levels.entry(level.price).or_default() -= level.shares as i64;
+        }
+        wrong += levels.values().map(|v| v.unsigned_abs()).sum::<u64>();
+    }
+    wrong
+}
+
+/// Comes in late on the day made by [`tw_day`], at `join_permille` thousandths of the way through,
+/// twice over: once only listening from then on, and once also asking for a picture of the book,
+/// which arrives `delay_us` later. Reports at about `columns` moments how many shares each has wrong
+/// against the book read from the start, the second only once its picture has come.
+#[unsafe(no_mangle)]
+pub extern "C" fn tw_join(join_permille: u32, delay_us: u32, columns: u32) -> *mut u8 {
+    STATE.with_borrow(|state| {
+        let frames: Vec<&[u8]> = itch::Frames::new(&state.day).filter_map(Result::ok).collect();
+        if frames.is_empty() {
+            return failed("no day made");
+        }
+        let time = |at: usize| itch::parse(frames[at]).map_or(0, |m| m.header.timestamp);
+        let joined = (frames.len() - 1) * join_permille.min(1000) as usize / 1000;
+        let due = time(joined) + u64::from(delay_us) * 1_000;
+        let every = frames.len().div_ceil(columns.max(1) as usize).max(1);
+        let (mut truth, mut alone, mut listing) = (Book::new(), Book::new(), Listing::default());
+        // The picture on its way, and then the book made from it.
+        let (mut sent, mut late, mut arrived) = (Vec::new(), None::<Book>, None);
+        let (mut in_picture, mut equal) = (0, true);
+        let (mut times, mut shares, mut listening, mut pictured) = (vec![], vec![], vec![], vec![]);
+        for (at, frame) in frames.iter().enumerate() {
+            let Ok(msg) = itch::parse(frame) else { continue };
+            if at == joined {
+                // The server's picture holds everything before this message, numbered from 1.
+                in_picture = truth.len();
+                sent = join::picture(&truth, &listing, at as u64 + 1);
+            }
+            listing.see(frame);
+            truth.apply(&msg);
+            if at >= joined {
+                alone.apply(&msg);
+            }
+            if late.is_none() && at >= joined && (msg.header.timestamp >= due || at + 1 == frames.len()) {
+                let Ok((mut book, next)) = join::load(&sent) else { return failed("a broken picture") };
+                // What was kept while the picture travelled, then on with the feed.
+                for held in &frames[next as usize - 1..=at] {
+                    if let Ok(msg) = itch::parse(held) {
+                        book.apply(&msg);
+                    }
+                }
+                arrived = Some(at);
+                late = Some(book);
+            } else if let Some(book) = &mut late {
+                book.apply(&msg);
+            }
+            let wrong = late.as_ref().map(|book| apart(&truth, book));
+            equal &= wrong.is_none_or(|w| w == 0);
+            if at % every == 0 || at == joined || Some(at) == arrived {
+                times.push(msg.header.timestamp);
+                shares.push(apart(&truth, &Book::new()));
+                listening.push((at >= joined).then(|| apart(&truth, &alone)));
+                pictured.push(wrong);
+            }
+        }
+        let arrived = arrived.unwrap_or(joined);
+        let maybe = |v: &Option<u64>| v.map_or("null".to_string(), |v| v.to_string());
+        let out = format!(
+            "{{\"time\":{},\"shares\":{},\"listening\":{},\"pictured\":{},\"joined\":{},\"arrived\":{},\
+             \"orders\":{in_picture},\"bytes\":{},\"held\":{},\"unknown\":{},\"equal\":{equal}}}",
+            list(&times, u64::to_string),
+            list(&shares, u64::to_string),
+            list(&listening, maybe),
+            list(&pictured, maybe),
+            time(joined),
+            time(arrived),
+            sent.len(),
+            arrived - joined,
+            alone.anomalies.unknown_order,
         );
         answer(out.as_bytes())
     })
