@@ -342,10 +342,15 @@ function late(tw) {
   function again() {
     const delayUs = Number(document.querySelector("input[name=wait]:checked").value);
     run = tw.join({ permille: Number(slider.value), delayUs });
+    // How long the one that only listens stays wrong.
     const last = run.listening.at(-1);
+    const right = run.time[run.listening.findLastIndex((wrong) => wrong > 0) + 1];
+    const alone = last
+      ? `its book still has ${shares(last)} shares wrong at the end`
+      : `its book is not right until ${Math.round((right - run.joined) / 1e9)} seconds after joining`;
     $("caught").textContent = `The picture held ${shares(run.orders)} waiting orders in ${shares(run.bytes)} bytes; ${shares(run.held)} messages were kept while it travelled. `
       + (run.equal ? "From then on the book is the same as one read from the start, after every message." : "The two books differ.")
-      + ` Only listening, ${shares(run.unknown)} messages were about orders never seen, and ${shares(last)} shares are still wrong at the end.`;
+      + ` Only listening, ${shares(run.unknown)} messages were about orders never seen, and ${alone}.`;
     draw();
   }
 
