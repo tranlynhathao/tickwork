@@ -283,7 +283,8 @@ function market(tw) {
   };
 }
 
-const dollars = (v) => `${v < 0 ? "−" : "+"}$${Math.abs(Math.round(v)).toLocaleString("en-US")}`;
+// The joiner keeps a minus sign on the same line as its number.
+const dollars = (v) => `${v < 0 ? "−\u2060" : "+"}$${Math.abs(Math.round(v)).toLocaleString("en-US")}`;
 const unsigned = (v) => dollars(v).replace("+", "");
 const short = (v) => `${v < 0 ? "−" : ""}$${Math.abs(v).toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 })}`;
 
@@ -444,7 +445,15 @@ function research(tw, size) {
       return `Knowing the costs, this rule was never worth trading on ${amount()}: you keep $0 a year instead of ${dollars(was)}.`;
     const traded = `traded ${(100 * way.traded).toFixed(1)}% of the money a day instead of ${(100 * every.traded).toFixed(0)}%`;
     const waited = out ? `, staying out in ${out} of ${stretches} three-month stretches` : "";
-    const after = now > 0 ? "It still makes money after every cost." : now > was ? "Still a loss, only a smaller one." : "Here that did not help.";
+    // A book that hardly trades holds old positions, and what those make says little about the rule.
+    const after =
+      now > 0 && way.traded < 0.01
+        ? "It ends above zero, but hardly follows the rule any more: that money owes more to what it happens to hold."
+        : now > 0
+          ? "It still makes money after every cost."
+          : now > was
+            ? "Still a loss, only a smaller one."
+            : "Here that did not help.";
     return `Trading only when it had paid, the rule ${traded}${waited}: you end up with ${dollars(now)} a year instead of ${dollars(was)}. ${after}`;
   }
 
