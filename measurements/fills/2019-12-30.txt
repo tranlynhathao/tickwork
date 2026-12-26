@@ -1,0 +1,107 @@
+file 12302019.NASDAQ_ITCH50.gz from https://emi.nasdaq.com/ITCH/, 3524013057 bytes compressed
+SHA-256 of the compressed file ef03df46a27e6bda4dead017f84c2e3979df7211f02c7868b51d53fceb99c689
+SHA-256 of its first 200 MiB uncompressed 48d23fe14444ac3a6e0643df14c357c9a65a4db0f518864a0dd0b230e34b8718
+commit 7194f81966650aec61bcbaed226a4b1df9e85336, run 51896653432
+CPU(s): 4
+Model name: Intel(R) Xeon(R) 6975P-C
+               total        used        free      shared  buff/cache   available
+Mem:            15Gi       892Mi       9.2Gi        46Mi       5.6Gi        14Gi
+$ gunzip -c day.gz | grade -
+messages 268744780, unreadable frames 0
+one new order in 1000 graded, seed 1
+orders graded 118957, of them still resting at 16:00: 367
+really filled completely 2.89%, partly 0.23%, not at all 96.88%
+of the 3716 with a fill, another order waited behind at one of them or more: 49.06%
+all executions while watched: 5662660, not of the first order in line: 1.55%, of which at another price than the order shows: 92.04%
+
+## Rules when the real order is taken out
+                                         known      behind  proportion       ahead
+orders it fills, %                        1.30        1.04        1.66        1.78
+of real fills it has, %                  41.31       32.97       49.22       50.30
+of real non-fills it fills, %             0.01        0.01        0.12        0.22
+shares it fills, % of real shares        34.39       23.41       48.84       54.72
+orders with the exact shares, %          97.77       97.56       97.80       97.85
+
+## Rules when the real order is passed on
+                                         known      behind  proportion       ahead
+orders it fills, %                        1.56        1.45        1.87        1.98
+of real fills it has, %                  49.62       46.12       56.05       56.67
+of real non-fills it fills, %             0.01        0.01        0.12        0.22
+shares it fills, % of real shares        64.93       57.82       72.02       76.02
+orders with the exact shares, %          98.38       98.21       98.29       98.31
+
+## What first filled the copy, queue known, % of the copies filled
+                                     out:right   out:wrong    on:right    on:wrong
+an order behind it at its price traded       95.83       92.31       96.58       92.31
+a trade went past its price               3.06        7.69        2.55        7.69
+a new order on the other side reached it        1.11        0.00        0.87        0.00
+copies                                    1535          13        1844          13
+
+## First share against the real time, 3438 orders that filled completely, taken out, %
+                                         known      behind  proportion       ahead
+earlier                                   0.00        0.15        6.05        8.35
+same nanosecond                          37.14       29.12       40.49       39.62
+later, up to 1 ms                        28.42       33.71       21.96       21.29
+later, 1 ms to 1 s                       11.81       12.57       10.33       10.21
+later than 1 s                           15.33       16.40       14.14       13.70
+not within 60 s of the real fill          7.30        8.06        7.04        6.84
+any share by the real time               44.33       35.43       51.60       52.68
+1 s later                                79.84       77.95       80.69       81.24
+60 s later                               92.70       91.94       92.96       93.16
+
+## First share against the real time, 3438 orders that filled completely, passed on, %
+                                         known      behind  proportion       ahead
+earlier                                   0.00        0.15        6.05        8.35
+same nanosecond                          47.85       43.75       48.55       47.12
+later, up to 1 ms                        22.25       24.46       17.54       17.04
+later, 1 ms to 1 s                       10.18       10.67        9.08        9.02
+later than 1 s                           12.74       13.58       12.07       11.93
+not within 60 s of the real fill          6.98        7.39        6.72        6.54
+any share by the real time               49.39       46.39       56.22       56.75
+1 s later                                81.33       80.22       82.17       82.43
+60 s later                               93.02       92.61       93.28       93.46
+
+## Orders filled at all by size in shares, %
+                                        orders      really   out:known    on:known   on:behind  on:propor.    on:ahead
+under 100                                11541       10.78        4.52        4.74        4.51        5.36        5.58
+100                                      77033        2.41        0.93        1.19        1.09        1.47        1.56
+101 to 499                               16823        2.51        1.19        1.51        1.40        1.83        1.93
+500 and more                             13560        1.45        0.78        1.02        0.94        1.25        1.37
+all                                     118957        3.12        1.30        1.56        1.45        1.87        1.98
+
+## Wrong by size in shares, passed on: filled though not / not though filled, % of orders
+                                        behind      behind     propor.     propor.       ahead       ahead
+under 100                                 0.00        6.27        0.10        5.52        0.23        5.42
+100                                       0.01        1.32        0.11        1.05        0.20        1.04
+101 to 499                                0.02        1.13        0.15        0.83        0.24        0.82
+500 and more                              0.00        0.51        0.13        0.32        0.24        0.32
+
+## Orders filled at all by price levels better than its own, %
+                                        orders      really   out:known    on:known   on:behind  on:propor.    on:ahead
+none: at the best                        56349        5.52        2.22        2.70        2.52        3.27        3.47
+1                                        11585        2.75        1.23        1.39        1.28        1.66        1.75
+2 to 4                                   15236        1.11        0.49        0.58        0.54        0.66        0.68
+5 and more                               35787        0.34        0.22        0.24        0.21        0.25        0.26
+all                                     118957        3.12        1.30        1.56        1.45        1.87        1.98
+
+## Wrong by price levels better than its own, passed on: filled though not / not though filled, % of orders
+                                        behind      behind     propor.     propor.       ahead       ahead
+none: at the best                         0.01        3.01        0.23        2.47        0.40        2.44
+1                                         0.01        1.48        0.08        1.17        0.15        1.15
+2 to 4                                    0.00        0.56        0.02        0.47        0.03        0.46
+5 and more                                0.01        0.13        0.01        0.09        0.01        0.09
+
+## Orders filled at all by shares ahead when placed, %
+                                        orders      really   out:known    on:known   on:behind  on:propor.    on:ahead
+none                                     36261        3.72        1.08        1.43        1.43        1.43        1.43
+1 to 499                                 36332        4.15        1.70        2.04        1.95        2.57        2.70
+500 to 1999                              25691        2.00        1.13        1.27        1.09        1.72        1.92
+2000 and more                            20673        1.67        1.19        1.30        1.06        1.59        1.76
+all                                     118957        3.12        1.30        1.56        1.45        1.87        1.98
+
+## Wrong by shares ahead when placed, passed on: filled though not / not though filled, % of orders
+                                        behind      behind     propor.     propor.       ahead       ahead
+none                                      0.01        2.30        0.01        2.30        0.01        2.30
+1 to 499                                  0.01        2.22        0.15        1.73        0.24        1.69
+500 to 1999                               0.00        0.92        0.17        0.45        0.35        0.43
+2000 and more                             0.00        0.61        0.19        0.27        0.34        0.25
