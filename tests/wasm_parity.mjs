@@ -73,6 +73,17 @@ for (const permille of [0, 1, 100, 500, 900, 999, 1000]) {
 }
 console.log("late joiners with a picture hold the same book");
 
+// Orders shown whole: where the real one is passed on and somebody waited, a copy that knows the
+// line trades with it.
+const graded = tw.fills(want.day.seed);
+assert.ok(graded.examples.length >= 4 && graded.tally.filled > 100, JSON.stringify(graded.tally));
+assert.ok(graded.tally.known >= 0.9 * graded.tally.filled, JSON.stringify(graded.tally));
+for (const one of graded.examples) {
+  assert.equal(one.grid.length, one.at.length * one.rows);
+  assert.equal(one.fills.real.at(-1)[1], one.shares);
+}
+console.log(`orders beside their copies: ${JSON.stringify(graded.tally)}`);
+
 // Backtests: the same orders and fills.
 for (const { params, digest, orders, fills, value, fees } of want.replays) {
   const run = tw.replay(params);

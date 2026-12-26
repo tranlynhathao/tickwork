@@ -64,6 +64,35 @@
       market. The strategies show the machinery; they are not a way to make money.</p>
   </section>
 
+  <section id="real" hidden aria-labelledby="real-h">
+    <h2 id="real-h">Would the simulator have got that fill?</h2>
+    <p>Above, our orders are pretend: the market never saw them. To find out how far to trust that, take an order that
+      <em>was</em> in the market, hide it, put a copy of ours in its place in the line, and see whether the copy trades when
+      the real one did.</p>
+    <fieldset id="rule">
+      <legend>What the simulator knows about the line ahead</legend>
+      <label><input type="radio" name="rule" value="known" checked><span>Every order in it</span></label>
+      <label><input type="radio" name="rule" value="guessed"><span>Only how many shares</span></label>
+    </fieldset>
+    <div class="pair">
+      <figure>
+        <figcaption><b>The order that was really there</b></figcaption>
+        <canvas id="was" role="img" aria-label="Shares around the real order over time, and how many were ahead of it"></canvas>
+        <p id="was-says"></p>
+      </figure>
+      <figure>
+        <figcaption><b>Our copy, in the simulator</b></figcaption>
+        <canvas id="copy" role="img" aria-label="The same moments, and how many shares the simulator believes are ahead of our copy"></canvas>
+        <p id="copy-says"></p>
+      </figure>
+    </div>
+    <p><button id="another" type="button">Another order</button> <output id="which"></output></p>
+    <p id="tally"></p>
+    <p class="note">The same code grades seven real NASDAQ days; their data may not be passed on, so this page shows a
+      generated day shaped like one. A copy cannot show what the market would have done without the real order: here
+      whoever waited behind it trades in its stead.</p>
+  </section>
+
   <section id="late" hidden aria-labelledby="late-h">
     <h2 id="late-h">Start listening late, and catch up</h2>
     <p>A feed only says what changes. Come in during the day and you do not know what was already waiting. Here two listeners

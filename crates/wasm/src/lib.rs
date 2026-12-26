@@ -11,6 +11,7 @@ use tickwork_alpha::costs::{self, Costs};
 use tickwork_alpha::score;
 use tickwork_core::backtest::{Config, Imbalance, Maker, Sim};
 use tickwork_core::book::Book;
+use tickwork_core::grade::{Graded, Grader, Grading};
 use tickwork_core::itch::{self, Side};
 use tickwork_core::join::{self, Listing};
 use tickwork_core::synth::{self, TICK};
@@ -87,6 +88,167 @@ fn number(v: f64) -> String {
 
 fn list<T>(items: impl IntoIterator<Item = T>, show: impl Fn(T) -> String) -> String {
     format!("[{}]", items.into_iter().map(show).collect::<Vec<_>>().join(","))
+}
+
+/// How many price levels on each side of an order are shown with it.
+const AROUND: u32 = 6;
+/// Moments at which an order's surroundings are kept.
+const MOMENTS: usize = 140;
+
+/// One graded order's life, gathered message by message.
+struct Life {
+    graded: Graded,
+    /// The messages shown: from a little before it is placed to a little after it leaves.
+    from: usize,
+    to: usize,
+    /// Where in those it was placed and left, counted from `from`.
+    placed: usize,
+    left: usize,
+    every: usize,
+    low: u32,
+    at: Vec<usize>,
+    /// Signed shares by moment and then by price, lowest first.
+    grid: Vec<i64>,
+    /// Real shares traded; the shares ahead and traded under the two rules shown.
+    real: Vec<u32>,
+    known: Vec<u64>,
+    guessed: Vec<u64>,
+    /// When each traded, and how much by then: real, queue known, queue guessed.
+    fills: [Vec<(usize, u32)>; 3],
+}
+
+impl Life {
+    fn see(&mut self, message: usize, grader: &Grader) {
+        let Some(peek) = grader.peek(self.graded.order) else { return };
+        let here = message - self.from;
+        for (fills, filled) in self.fills.iter_mut().zip([peek.real, peek.filled[0], peek.filled[2]]) {
+            if filled > fills.last().map_or(0, |f| f.1) {
+                fills.push((here, filled));
+            }
+        }
+        if !here.is_multiple_of(self.every) {
+            return;
+        }
+        self.at.push(here);
+        self.real.push(peek.real);
+        self.known.push(peek.ahead[0]);
+        self.guessed.push(peek.ahead[2]);
+        let start = self.grid.len();
+        self.grid.resize(start + 2 * AROUND as usize + 1, 0);
+        for (side, sign) in [(Side::Buy, 1), (Side::Sell, -1)] {
+            for level in grader.book.levels(self.graded.locate, side) {
+                if let Some(row) = level.price.checked_sub(self.low).map(|d| (d / TICK) as usize)
+                    && row <= 2 * AROUND as usize
+                {
+                    self.grid[start + row] = sign * level.shares as i64;
+                }
+            }
+        }
+    }
+
+    fn show(&self) -> String {
+        let g = &self.graded;
+        let fills = |f: &[(usize, u32)]| list(f, |(at, shares)| format!("[{at},{shares}]"));
+        format!(
+            "{{\"side\":{},\"price\":{},\"shares\":{},\"ahead\":{},\"placed\":{},\"left\":{},\"low\":{},\
+             \"rows\":{},\"at\":{},\"grid\":{},\"real\":{},\"known\":{},\"guessed\":{},\"fills\":{{\
+             \"real\":{},\"known\":{},\"guessed\":{}}}}}",
+            if g.side == Side::Buy { 1 } else { -1 },
+            g.price,
+            g.shares,
+            g.ahead,
+            self.placed,
+            self.left,
+            self.low,
+            2 * AROUND + 1,
+            list(&self.at, usize::to_string),
+            list(&self.grid, i64::to_string),
+            list(&self.real, u32::to_string),
+            list(&self.known, u64::to_string),
+            list(&self.guessed, u64::to_string),
+            fills(&self.fills[0]),
+            fills(&self.fills[1]),
+            fills(&self.fills[2]),
+        )
+    }
+}
+
+/// Grades a generated day with the shape of a real one and hands back a few of its orders whole, to
+/// show one real order beside the copy the backtest puts in its place, with the count over all of
+/// them that had a fill.
+#[unsafe(no_mangle)]
+pub extern "C" fn tw_fills(seed: u32) -> *mut u8 {
+    let day = synth::Crowded { seed: u64::from(seed), instruments: 1, messages: 60_000, resting: 150 };
+    let data = synth::crowded(day);
+    let messages: Vec<_> = itch::messages(&data).filter_map(Result::ok).collect();
+    let grading = Grading { one_in: 2, seed: u64::from(seed), from: 0, until: u64::MAX, end: u64::MAX };
+    let mut grader = Grader::new(grading);
+    messages.iter().for_each(|m| grader.message(m));
+    grader.finish();
+
+    let traded: Vec<&Graded> = grader.graded.iter().filter(|g| g.real.filled > 0).collect();
+    // The copy did the same: as many shares, and the first of them at the same message.
+    let same = |g: &Graded, rule: usize| {
+        let copy = g.said[1][rule];
+        copy.first == g.real.first && copy.filled == g.real.filled
+    };
+    let share = |holds: &dyn Fn(&Graded) -> bool| traded.iter().filter(|g| holds(g)).count();
+    let tally = format!(
+        "{{\"filled\":{},\"known\":{},\"guessed\":{},\"hidden\":{}}}",
+        traded.len(),
+        share(&|g| same(g, 0)),
+        share(&|g| same(g, 2)),
+        share(&|g| g.said[0][0].filled > 0),
+    );
+
+    // Orders that filled whole after waiting a while behind others: some where guessing the queue
+    // comes to the same, some where it does not.
+    let index = |time: u64| messages.partition_point(|m| m.header.timestamp < time);
+    let mut chosen: Vec<&Graded> = grader
+        .graded
+        .iter()
+        .filter(|g| !g.open && g.real.filled == g.shares && g.ahead >= 300)
+        .filter(|g| (60..6_000).contains(&(index(g.ended) - index(g.placed))))
+        .collect();
+    chosen.sort_by_key(|g| (std::cmp::Reverse(g.ahead), g.order));
+    let (alike, apart): (Vec<&Graded>, Vec<&Graded>) = chosen.into_iter().partition(|g| same(g, 2));
+    let mut lives: Vec<Life> = apart
+        .iter()
+        .take(4)
+        .zip(alike.iter().take(4).map(Some).chain(std::iter::repeat(None)))
+        .flat_map(|(a, b)| std::iter::once(*a).chain(b.copied()))
+        .map(|g| {
+            let (placed, left) = (index(g.placed), index(g.ended));
+            let lasted = left - placed;
+            let (from, to) = (placed.saturating_sub(lasted / 8), left + lasted / 4);
+            Life {
+                graded: *g,
+                from,
+                to,
+                placed: placed - from,
+                left: left - from,
+                every: (to - from).div_ceil(MOMENTS).max(1),
+                low: g.price.saturating_sub(AROUND * TICK),
+                at: Vec::new(),
+                grid: Vec::new(),
+                real: Vec::new(),
+                known: Vec::new(),
+                guessed: Vec::new(),
+                fills: Default::default(),
+            }
+        })
+        .collect();
+
+    // The same day and draw once more, watching those.
+    let mut grader = Grader::new(grading);
+    for (i, message) in messages.iter().enumerate() {
+        grader.message(message);
+        for life in lives.iter_mut().filter(|life| (life.from..=life.to).contains(&i)) {
+            life.see(i, &grader);
+        }
+    }
+    let out = format!("{{\"tick\":{TICK},\"tally\":{tally},\"examples\":{}}}", list(&lives, Life::show));
+    answer(out.as_bytes())
 }
 
 /// The panel file of `demo/build.py`: `TWP2`, days and names, then open, high, low, close, volume
@@ -547,4 +709,21 @@ pub extern "C" fn tw_replay(
         );
         answer(out.as_bytes())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_few_orders_are_handed_over_whole() {
+        let out = tw_fills(11);
+        // SAFETY: an answer is its length in four bytes and then that many.
+        let text = unsafe {
+            let length = u32::from_le_bytes(*out.cast::<[u8; 4]>()) as usize;
+            String::from_utf8(std::slice::from_raw_parts(out.add(4), length).to_vec()).expect("JSON")
+        };
+        println!("{} bytes: {}", text.len(), &text[..text.len().min(900)]);
+        assert!(text.contains("\"examples\":[{\"side\":"), "{text}");
+    }
 }

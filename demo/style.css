@@ -37,7 +37,12 @@ i.line { height: .22rem; vertical-align: 3px; background: var(--ours); }
 i.dot { width: .7rem; border-radius: 50%; background: var(--ours); }
 i.tick { width: .45rem; height: .45rem; border: 1.5px solid var(--ink); border-radius: 50%; }
 @media (max-width: 40rem) { .key .others { display: none; } }
-.now, .what-if, #late, #research { margin-top: 2.75rem; }
+.now, .what-if, #real, #late, #research { margin-top: 2.75rem; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: 1.25rem; }
+.pair figcaption { color: var(--ink); font-size: .95rem; margin-bottom: .35rem; }
+.pair canvas { display: block; width: 100%; height: 22rem; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; }
+.pair p { margin: .5rem 0 0; }
+#tally { max-width: 56rem; }
 #catch { display: block; width: 100%; height: clamp(13rem, 34vh, 19rem); }
 .slide { display: flex; flex-wrap: wrap; gap: .5rem .75rem; align-items: center; margin-bottom: .75rem; color: var(--soft); font-size: .9rem; }
 .slide input { flex: 1 1 14rem; accent-color: var(--ours); }

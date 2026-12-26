@@ -94,6 +94,15 @@ pub struct Graded {
     pub said: [[Told; 4]; 2],
 }
 
+/// Where a graded order stands at this moment, for showing one order's life: what the real one has
+/// traded, and, where the real one is passed on, what each rule believes is ahead and has traded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Peek {
+    pub real: u32,
+    pub ahead: [u64; 4],
+    pub filled: [u32; 4],
+}
+
 /// Our order in one of the markets.
 #[derive(Clone)]
 struct World {
@@ -341,6 +350,17 @@ impl Grader {
             self.own.remove(&removed.order);
             self.due[0].push_back((now, at));
         }
+    }
+
+    /// The graded order `order`, while it is still followed.
+    pub fn peek(&self, order: u64) -> Option<Peek> {
+        let shadow = self.shadows.iter().flatten().find(|s| s.graded.order == order)?;
+        let world = &shadow.worlds[1];
+        let mut ahead = [world.exact.shares_ahead(); 4];
+        for (out, (rough, _)) in ahead[1..].iter_mut().zip(world.rough) {
+            *out = rough.round() as u64;
+        }
+        Some(Peek { real: shadow.graded.real.filled, ahead, filled: shadow.graded.said[1].map(|t| t.filled) })
     }
 
     /// Takes the order just added for grading, if the draw picks it.
