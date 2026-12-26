@@ -1,0 +1,45 @@
+7 days of 390 one-minute bars, 500 names, capital $1,000,000
+
+## What the books showed: medians over the names, basis points of the midpoint
+day         half spread  10th to 90th name  dollars at the best  take $1k  take $10k  take $100k
+2019-01-30         2.82       1.23 to 7.24               18,461      2.38       2.73        7.77
+2019-03-27         2.49       1.12 to 5.60               17,610      2.07       2.44        6.34
+2019-07-30         2.27       1.15 to 5.30               20,692      1.83       2.04        5.19
+2019-08-30         2.73       1.33 to 6.09               17,795      2.35       2.71        7.48
+2019-10-30         2.85       1.41 to 6.96               17,438      2.43       2.81        8.51
+2019-12-30         2.31       1.15 to 4.92               16,539      1.96       2.37        6.86
+2020-01-30         2.93       1.31 to 6.36               16,597      2.53       2.98        7.83
+
+## The formulas combined, weighed on the day before
+day         before costs  half spread  walking the book    left  traded, times capital  earned per dollar, bp  paid per dollar, bp
+2019-03-27        -0.05%       -8.37%            -0.52%  -8.94%                  307.9                 -0.015                2.888
+2019-07-30        -0.31%       -4.62%            -0.13%  -5.06%                  162.8                 -0.190                2.917
+2019-08-30        -0.21%       -6.70%            -0.30%  -7.21%                  225.0                 -0.091                3.113
+2019-10-30        -0.24%       -8.16%            -0.50%  -8.90%                  248.0                 -0.098                3.491
+2019-12-30        -0.45%       -5.39%            -0.39%  -6.23%                  219.5                 -0.204                2.635
+2020-01-30        +0.39%       -7.89%            -0.49%  -7.99%                  236.1                 +0.166                3.549
+
+## The same, trading only where it had paid
+day         before costs  half spread  walking the book    left  traded, times capital  earned per dollar, bp  paid per dollar, bp
+2019-07-30        +0.00%       -0.00%            -0.00%  +0.00%                    0.0                      -                    -
+2019-08-30        +0.02%       -0.00%            -0.00%  +0.01%                    0.3                 +4.937                0.595
+2019-10-30        +0.02%       -0.00%            -0.00%  +0.01%                    0.6                 +2.590                0.632
+2019-12-30        -0.00%       -0.00%            -0.00%  -0.00%                    0.3                 -0.086                0.456
+2020-01-30        +0.00%       -0.00%            -0.00%  +0.00%                    0.0                      -                    -
+
+## Each formula by itself, all days, a day on average
+formula                                       earned per dollar, bp  paid per dollar, bp  days it earned  before costs a day  left a day  traded
+rank(-delta(close, 5))                                       -0.011                3.281          3 of 7              -0.02%      -6.20%   188.4
+rank(-delta(close, 3)) * rank(volume / adv20                 +0.027                2.941          6 of 7              +0.07%      -6.91%   237.3
+rank((vwap - close) / close)                                 +0.021                3.133          4 of 7              +0.07%     -10.84%   348.5
+rank((close - low) / (high - low))                           -0.002                2.950          4 of 7              -0.01%     -10.25%   347.4
+-decay_linear(returns, 8)                                    +0.054                3.217          5 of 7              +0.09%      -5.58%   176.3
+-correlation(rank(close), rank(volume), 10)                  +0.027                3.060          5 of 7              +0.04%      -4.07%   134.1
+ts_argmax(close, 20) / 20                                    -0.104                2.972          2 of 7              -0.12%      -3.43%   111.4
+stddev(returns, 20) > 0.02 ? -delta(close, 5                 -0.006                3.071          4 of 7              -0.01%      -5.58%   181.3
+scale(mean(returns, 20) / stddev(returns, 20                 -0.109                2.984          3 of 7              -0.12%      -3.34%   108.0
+rank(-stddev(returns, 30))                                   -0.067                2.855          4 of 7              -0.02%      -0.89%    30.4
+
+stayed out in 2 of 5 stretches when allowed to trade less
+
+Over 6 days traded, the combined book earned -0.061 basis points before costs on each dollar traded and paid 3.106. It was ahead before costs on 1 of the 6 days, on average -0.14% of the capital a day with a standard error of 0.12%. The costs can be relied on: they are read off every minute of every name, and the formulas earned nothing against them. The typical half spread of the most liquid day, 2.27 basis points, is already more than what a dollar traded earned. Of 10 formulas taken one by one, 0 earned before costs on all 7 days; a coin tossed each day would give about 0.1 such. Whether the small return before costs is real cannot be told from 7 days picked by what NASDAQ happens to publish: they say nothing about other regimes, and the day-to-day spread above is the whole of the evidence. The orders are assumed to trade at once against what is shown; waiting at the best price would pay less and fill less, and neither that nor the price's answer to the trade is here.

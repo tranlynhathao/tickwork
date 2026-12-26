@@ -1,0 +1,117 @@
+7 days of 390 one-minute bars, 500 names, capital $1,000,000
+
+## What the books showed: medians over the names, basis points of the midpoint
+day         half spread  10th to 90th name  dollars at the best  take $1k  take $10k  take $100k
+2019-01-30         2.82       1.23 to 7.24               18,461      2.38       2.73        7.77
+2019-03-27         2.49       1.12 to 5.60               17,610      2.07       2.44        6.34
+2019-07-30         2.27       1.15 to 5.30               20,692      1.83       2.04        5.19
+2019-08-30         2.73       1.33 to 6.09               17,795      2.35       2.71        7.48
+2019-10-30         2.85       1.41 to 6.96               17,438      2.43       2.81        8.51
+2019-12-30         2.31       1.15 to 4.92               16,539      1.96       2.37        6.86
+2020-01-30         2.93       1.31 to 6.36               16,597      2.53       2.98        7.83
+
+## The formulas combined, weighed on the day before
+day         before costs  half spread  walking the book     left  traded, times capital  earned per dollar, bp  paid per dollar, bp
+2019-03-27        +0.08%       -8.73%            -0.58%   -9.22%                  322.5                 +0.024                2.884
+2019-07-30        -0.00%       -6.67%            -0.25%   -6.92%                  257.5                 -0.001                2.686
+2019-08-30        -0.03%       -8.76%            -0.46%   -9.24%                  305.9                 -0.010                3.012
+2019-10-30        -0.43%      -10.55%            -0.76%  -11.74%                  330.7                 -0.129                3.421
+2019-12-30        -0.43%       -6.31%            -0.50%   -7.24%                  263.6                 -0.162                2.585
+2020-01-30        +0.58%      -10.37%            -0.72%  -10.50%                  322.4                 +0.180                3.439
+
+## The same, trading only where it had paid
+day         before costs  half spread  walking the book    left  traded, times capital  earned per dollar, bp  paid per dollar, bp
+2019-07-30        +0.00%       -0.00%            -0.00%  +0.00%                    0.0                      -                    -
+2019-08-30        +0.01%       -0.00%            -0.00%  +0.01%                    0.5                 +1.959                0.596
+2019-10-30        -0.02%       -0.01%            -0.00%  -0.03%                    0.8                 -2.764                0.822
+2019-12-30        +0.00%       -0.00%            -0.00%  +0.00%                    0.0                      -                    -
+2020-01-30        +0.00%       -0.00%            -0.00%  +0.00%                    0.0                      -                    -
+
+## Each formula by itself, all days, a day on average
+formula   earned per dollar, bp  paid per dollar, bp  days it earned  before costs a day  left a day  traded
+alpha001                 -0.024                2.876          2 of 7              -0.06%      -7.57%   261.2
+alpha002                 +0.009                2.635          3 of 7              +0.02%      -5.01%   190.6
+alpha003                 -0.047                3.072          1 of 7              -0.06%      -4.24%   135.9
+alpha004                 +0.042                3.133          4 of 7              +0.05%      -3.86%   124.8
+alpha005                 +0.035                3.088          5 of 7              +0.08%      -7.48%   245.1
+alpha006                 +0.007                3.012          4 of 7              +0.01%      -5.10%   169.6
+alpha007                 -0.145                2.604          4 of 7              -0.07%      -1.37%    50.0
+alpha008                 -0.016                3.104          3 of 7              -0.03%      -5.75%   184.1
+alpha009                 +0.008                3.163          5 of 7              +0.03%     -11.25%   356.7
+alpha010                 +0.005                3.159          5 of 7              +0.02%     -11.30%   358.3
+alpha011                 +0.024                2.920          4 of 7              +0.08%      -9.63%   332.3
+alpha012                 +0.006                3.131          5 of 7              +0.02%     -10.96%   350.6
+alpha013                 +0.009                3.166          3 of 7              +0.02%      -5.90%   187.0
+alpha014                 +0.000                3.060          3 of 7              +0.00%      -6.78%   221.5
+alpha015                 -0.015                3.549          4 of 7              -0.01%      -3.26%    91.5
+alpha016                 -0.002                3.156          4 of 7              -0.00%      -5.77%   182.7
+alpha017                 +0.010                2.878          3 of 7              +0.04%      -9.91%   345.6
+alpha018                 +0.029                3.414          5 of 7              +0.05%      -6.10%   180.3
+alpha019                 +0.011                2.348          3 of 7              +0.01%      -1.40%    60.0
+alpha020                 +0.018                2.998          5 of 7              +0.06%     -10.21%   342.4
+alpha021                 +0.022                3.141          5 of 7              +0.03%      -4.70%   150.7
+alpha022                 -0.009                2.977          2 of 7              -0.02%      -7.01%   234.7
+alpha023                 -0.020                2.888          2 of 7              -0.05%      -6.90%   237.2
+alpha024                 -0.057                2.527          4 of 7              -0.02%      -0.74%    28.5
+alpha025                 +0.025                2.909          5 of 7              +0.09%     -10.15%   352.1
+alpha026                 +0.024                3.013          5 of 7              +0.04%      -4.67%   156.3
+alpha027                 -0.020                3.173          4 of 7              -0.02%      -3.90%   122.2
+alpha028                 -0.002                2.871          3 of 7              -0.00%      -6.08%   211.6
+alpha029                 +0.035                2.919          5 of 7              +0.10%      -8.04%   278.8
+alpha030                 +0.051                2.864          5 of 7              +0.11%      -6.21%   220.6
+alpha031                 +0.033                2.862          5 of 7              +0.05%      -4.14%   146.5
+alpha032                 +0.068                2.651          5 of 7              +0.03%      -1.30%    50.4
+alpha033                 +0.010                3.143          5 of 7              +0.04%     -11.04%   352.6
+alpha034                 +0.009                3.051          5 of 7              +0.03%     -10.61%   348.7
+alpha035                 +0.023                2.724          5 of 7              +0.07%      -7.76%   287.3
+alpha036                 +0.019                2.363          5 of 7              +0.02%      -2.65%   113.0
+alpha037                 +0.020                2.398          5 of 7              +0.03%      -3.27%   137.4
+alpha038                 +0.026                3.076          5 of 7              +0.08%      -9.24%   302.9
+alpha039                 +0.036                2.427          5 of 7              +0.02%      -1.39%    58.0
+alpha040                 +0.030                3.123          4 of 7              +0.05%      -4.84%   156.6
+alpha041                 -0.027                3.168          1 of 7              -0.09%     -10.22%   319.8
+alpha042                 +0.025                3.079          5 of 7              +0.06%      -7.32%   239.7
+alpha043                 +0.017                2.677          3 of 7              +0.05%      -7.43%   279.3
+alpha044                 +0.010                3.012          5 of 7              +0.02%      -7.25%   241.6
+alpha045                 +0.003                2.790          4 of 7              +0.01%      -8.97%   322.0
+alpha046                 +0.039                2.907          5 of 7              +0.08%      -6.21%   216.5
+alpha047                 +0.023                3.105          4 of 7              +0.04%      -5.12%   166.0
+alpha049                 +0.012                2.897          5 of 7              +0.04%      -9.59%   332.4
+alpha050                 -0.119                3.338          3 of 7              -0.11%      -3.33%    96.4
+alpha051                 +0.013                2.852          4 of 7              +0.04%      -9.04%   318.5
+alpha052                 +0.051                2.353          5 of 7              +0.03%      -1.54%    66.9
+alpha053                 +0.008                2.925          4 of 7              +0.03%     -10.65%   365.0
+alpha054                 +0.001                2.939          3 of 7              +0.00%     -10.20%   347.3
+alpha055                 -0.004                2.896          3 of 7              -0.01%      -5.92%   204.1
+alpha057                 +0.019                2.830          5 of 7              +0.06%      -9.06%   322.4
+alpha060                 +0.007                2.786          4 of 7              +0.02%      -9.87%   355.0
+alpha061                 -0.009                2.408          5 of 7              -0.00%      -1.03%    42.8
+alpha062                 -0.011                2.805          2 of 7              -0.01%      -2.55%    90.7
+alpha064                 +0.024                2.573          3 of 7              +0.02%      -1.92%    75.5
+alpha065                 +0.022                2.547          6 of 7              +0.02%      -2.81%   111.1
+alpha066                 +0.031                2.994          5 of 7              +0.06%      -5.29%   178.4
+alpha068                 +0.152                3.066          7 of 7              +0.12%      -2.33%    80.1
+alpha071                 -0.010                2.301          4 of 7              -0.01%      -2.24%    97.2
+alpha072                 -0.022                2.663          1 of 7              -0.03%      -3.34%   124.5
+alpha073                 +0.016                2.892          6 of 7              +0.04%      -6.62%   230.2
+alpha074                 -0.052                2.541          2 of 7              -0.04%      -1.94%    74.8
+alpha075                 -0.012                2.605          2 of 7              -0.01%      -2.92%   111.5
+alpha077                 -0.007                2.718          3 of 7              -0.01%      -3.87%   142.2
+alpha078                 -0.052                2.612          2 of 7              -0.06%      -3.15%   118.3
+alpha081                 +0.023                2.544          4 of 7              +0.02%      -2.53%   100.3
+alpha083                 +0.021                2.960          4 of 7              +0.08%     -11.11%   378.2
+alpha084                 +0.005                2.864          4 of 7              +0.01%      -5.93%   207.4
+alpha085                 -0.014                2.752          3 of 7              -0.02%      -4.43%   160.1
+alpha086                 +0.031                2.671          5 of 7              +0.06%      -5.27%   199.4
+alpha088                 +0.010                2.449          5 of 7              +0.01%      -2.86%   117.5
+alpha092                 -0.016                2.845          3 of 7              -0.01%      -2.00%    69.8
+alpha094                 +0.013                2.578          4 of 7              +0.02%      -3.79%   147.8
+alpha095                 -0.045                2.660          2 of 7              -0.04%      -2.30%    84.8
+alpha096                      -                    -          0 of 7              +0.00%      +0.00%     0.0
+alpha098                 -0.033                2.652          3 of 7              -0.03%      -2.77%   103.0
+alpha099                 -0.008                2.562          1 of 7              -0.01%      -2.54%    98.6
+alpha101                 -0.006                3.003          3 of 7              -0.02%     -10.65%   353.9
+
+stayed out in 3 of 5 stretches when allowed to trade less
+
+Over 6 days traded, the combined book earned -0.013 basis points before costs on each dollar traded and paid 3.031. It was ahead before costs on 2 of the 6 days, on average -0.04% of the capital a day with a standard error of 0.15%. The costs can be relied on: they are read off every minute of every name, and the formulas earned nothing against them. The typical half spread of the most liquid day, 2.27 basis points, is already more than what a dollar traded earned. Of 82 formulas taken one by one, 1 earned before costs on all 7 days; a coin tossed each day would give about 0.6 such. Whether the small return before costs is real cannot be told from 7 days picked by what NASDAQ happens to publish: they say nothing about other regimes, and the day-to-day spread above is the whole of the evidence. The orders are assumed to trade at once against what is shown; waiting at the best price would pay less and fill less, and neither that nor the price's answer to the trade is here.

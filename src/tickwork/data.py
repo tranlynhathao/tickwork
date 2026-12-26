@@ -6,6 +6,8 @@ import numpy as np
 import pandas as pd
 
 FIELDS = ("open", "high", "low", "close", "volume", "vwap")
+# What bars read off the order books carry besides: costs in basis points, and dollars at the best.
+MEASURED = ("half_spread", "walk_1k", "walk_10k", "walk_100k", "mean_half_spread", "depth")
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,17 @@ class Panel:
     subindustry: np.ndarray | None = None
     # Market value, ``(days, names)``.
     cap: np.ndarray | None = None
+    # For bars shorter than a day: which session each row belongs to, and the measured costs.
+    session: np.ndarray | None = None
+    measured: dict[str, np.ndarray] | None = None
+
+    def rows(self, at: np.ndarray | slice) -> "Panel":
+        """The panel of these rows alone."""
+        kept = {name: getattr(self, name)[at] for name in ("dates", *FIELDS)}
+        kept["cap"] = None if self.cap is None else self.cap[at]
+        kept["session"] = None if self.session is None else self.session[at]
+        kept["measured"] = None if self.measured is None else {k: v[at] for k, v in self.measured.items()}
+        return replace(self, **kept)
 
     def fields(self) -> list[np.ndarray]:
         return [np.ascontiguousarray(getattr(self, f), dtype=np.float64) for f in FIELDS]
@@ -80,6 +93,15 @@ def from_table(table: pd.DataFrame) -> Panel:
     cap = None
     if "cap" in table:
         cap = table.pivot(index="date", columns="symbol", values="cap").sort_index().to_numpy(np.float64)
+    session = measured = None
+    if "half_spread" in table:
+        session = pd.factorize(pd.to_datetime(wide.index).normalize())[0]
+        measured = {}
+        for name in MEASURED:
+            values_of = table.pivot(index="date", columns="symbol", values=name).sort_index()
+            # A minute without a quote is charged what the stock's session usually cost.
+            usual = values_of.groupby(session).transform("median")
+            measured[name] = values_of.fillna(usual).to_numpy(np.float64)
     return Panel(
         wide.index.to_numpy(),
         symbols.to_numpy(),
@@ -87,16 +109,33 @@ def from_table(table: pd.DataFrame) -> Panel:
         industry=labels("industry"),
         subindustry=labels("subindustry"),
         cap=cap,
+        session=session,
+        measured=measured,
         **values,
     )
 
 
-def load(path: str) -> Panel:
+def most_traded(table: pd.DataFrame, names: int) -> pd.DataFrame:
+    """The rows of the ``names`` symbols that traded the most money on the first day of the table, so
+    that the choice looks at nothing that came later."""
+    day = pd.to_datetime(table["date"]).dt.normalize()
+    first = table[day == day.min()]
+    money = (first["volume"] * first["vwap"]).groupby(first["symbol"]).sum()
+    return table[table["symbol"].isin(money.sort_values(ascending=False, kind="stable").index[:names])]
+
+
+def load(path: str, universe: int | None = None) -> Panel:
     if path.endswith((".arrow", ".feather")):
-        return from_table(pd.read_feather(path))
-    if path.endswith(".csv"):
-        return from_table(pd.read_csv(path))
-    return from_table(pd.read_parquet(path))
+        table = pd.read_feather(path)
+    elif path.endswith((".csv", ".csv.gz")):
+        # In bars read off the books a symbol may well be NA or NULL: only an empty cell is missing.
+        ours = "half_spread" in pd.read_csv(path, nrows=0).columns
+        table = pd.read_csv(path, keep_default_na=not ours, na_values=[""] if ours else None)
+    else:
+        table = pd.read_parquet(path)
+    if universe:
+        table = most_traded(table.rename(columns=str.lower), universe)
+    return from_table(table)
 
 
 def synthetic(seed: int = 1, days: int = 750, names: int = 100) -> Panel:
