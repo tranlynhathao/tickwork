@@ -38,7 +38,14 @@ jobs:
         run: |
           df -h / /mnt
           sudo mkdir -p /mnt/day && sudo chown "$USER" /mnt/day
-          curl -sS --fail --retry 3 -o /mnt/day/day.gz "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/$FILE"
+          # The server cuts long transfers off, above all when several are running: carry on where one stopped.
+          for attempt in $(seq 40); do
+            curl -sS --fail --http1.1 -C - -o /mnt/day/day.gz "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/$FILE" && break
+            if [ "$attempt" = 40 ]; then exit 1; fi
+            echo "attempt $attempt stopped at $(stat -c %s /mnt/day/day.gz 2>/dev/null || echo 0) bytes"
+            sleep 30
+          done
+          gzip -t /mnt/day/day.gz
           { echo "file $FILE from https://emi.nasdaq.com/ITCH/, $(stat -c %s /mnt/day/day.gz) bytes compressed"
             echo "SHA-256 of the compressed file $(sha256sum /mnt/day/day.gz | cut -d' ' -f1)"
             echo "SHA-256 of its first 200 MiB uncompressed $( (gunzip -c /mnt/day/day.gz 2>/dev/null || true) | head -c 209715200 | sha256sum | cut -d' ' -f1)"
