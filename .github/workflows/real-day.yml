@@ -82,16 +82,22 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: cargo build --release --bin bars
       - run: uv sync --extra paper
-      - name: One-minute bars of seven days, a day at a time
+      - name: One-minute bars of seven days
         run: |
           df -h / /mnt
           sudo mkdir -p /mnt/day && sudo chown "$USER" /mnt/day
-          for day in 2019-01-30 2019-03-27 2019-07-30 2019-08-30 2019-10-30 2019-12-30 2020-01-30; do
+          days="2019-01-30 2019-03-27 2019-07-30 2019-08-30 2019-10-30 2019-12-30 2020-01-30"
+          # NASDAQ's server is slow for one connection, so all seven are asked for at once.
+          for day in $days; do
             file="${day:5:2}${day:8:2}${day:0:4}.NASDAQ_ITCH50.gz"
-            curl -sS --fail --retry 3 -o /mnt/day/day.gz "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/$file"
-            echo "$file $(stat -c %s /mnt/day/day.gz) bytes, SHA-256 $(sha256sum /mnt/day/day.gz | cut -d' ' -f1)" | tee -a days.txt
-            gunzip -c /mnt/day/day.gz | target/release/bars - "$day" > "/mnt/day/$day.csv"
-            rm /mnt/day/day.gz
+            curl -sS --fail --retry 5 -C - -o "/mnt/day/$day.gz" "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/$file" &
+          done
+          for job in $(jobs -p); do wait "$job"; done
+          for day in $days; do
+            echo "$day: $(stat -c %s "/mnt/day/$day.gz") bytes, SHA-256 $(sha256sum "/mnt/day/$day.gz" | cut -d' ' -f1)" | tee -a days.txt
+          done
+          printf '%s\n' $days | xargs -P 3 -I {} bash -c 'set -o pipefail; gunzip -c /mnt/day/{}.gz | target/release/bars - {} > /mnt/day/{}.csv'
+          for day in $days; do
             echo "$day: $(($(wc -l < "/mnt/day/$day.csv") - 1)) bars" | tee -a days.txt
           done
           { head -1 /mnt/day/2019-01-30.csv; for f in /mnt/day/20*.csv; do tail -n +2 "$f"; done; } > /mnt/day/bars.csv
