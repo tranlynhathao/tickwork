@@ -1,15 +1,19 @@
-# One whole day of NASDAQ's public sample data through both books. The file is downloaded by the runner
-# and goes away with it: it is not cached, not uploaded, and only counts and times are printed.
+# One whole day of NASDAQ's public sample data: through both books, or through the grading of the
+# fill rule. The file is downloaded by the runner and goes away with it: it is not cached, not
+# uploaded, and only counts and times are printed.
 name: real day
 
 on:
-  push:
-    branches: [r2-day]
   workflow_dispatch:
     inputs:
       file:
         description: file name under https://emi.nasdaq.com/ITCH/Nasdaq ITCH/
         default: 01302019.NASDAQ_ITCH50.gz
+      what:
+        description: check the book against the plain one, or grade the fill rule
+        type: choice
+        options: [verify, grade]
+        default: verify
 
 permissions:
   contents: read
@@ -27,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo build --release --bin verify
+      - run: cargo build --release --bin verify --bin grade
       - name: Download the day
         run: |
           df -h / /mnt
@@ -39,12 +43,19 @@ jobs:
             echo "commit $GITHUB_SHA, run $GITHUB_RUN_ID"
             lscpu | grep -E '^(Model name|CPU\(s\)):' | tr -s ' '
             free -h | sed -n 1,2p; } | tee day.txt
+      - name: The fill rule against the orders that really rested
+        if: inputs.what == 'grade'
+        run: |
+          echo '$ gunzip -c day.gz | grade -' | tee -a day.txt
+          gunzip -c /mnt/day/day.gz | target/release/grade - | tee -a day.txt
       - name: Two books, compared after every message
+        if: inputs.what == 'verify'
         run: |
           echo '$ gunzip -c day.gz | verify - --every 5000000' | tee -a day.txt
           gunzip -c /mnt/day/day.gz | target/release/verify - --every 5000000 2>err.txt | tee -a day.txt \
             || { sed -E 's/^(message [0-9]+|at the end):.*/\1: the books differ/' err.txt | tee -a day.txt; exit 1; }
       - name: Speed and memory of one book, three times
+        if: inputs.what == 'verify'
         run: |
           for run in 1 2 3; do
             echo '$ gunzip -c day.gz | verify - --speed' | tee -a day.txt

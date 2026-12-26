@@ -1,5 +1,5 @@
 //! Sends a day over two lines of MoldUDP64 on this machine, spoils them, and checks that the book
-//! built from the network equals the one read from the file after every message.
+//! built from the network, a packet at a time, equals the one read from the file after every message.
 //!
 //! `feed [--file FILE] [--drop 0.05] [--duplicate 0.02] [--reorder 0.05] [--seed 1] [--gap-us 30]`
 //!
@@ -8,7 +8,7 @@
 use std::process::ExitCode;
 use std::time::Duration;
 use tickwork_core::synth;
-use tickwork_core::udp::{Faults, Mirror, replay};
+use tickwork_core::udp::{Faults, Mirror, replay_packets};
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
@@ -31,9 +31,9 @@ fn run() -> Result<(), String> {
     let gap = Duration::from_micros(number("--gap-us", 30.0)? as u64);
     let mut mirror = Mirror::new(&data);
     let mut wrong = None;
-    let (sent, got) = replay(&data, faults, gap, Duration::from_secs(600), |n, message| {
+    let (sent, got) = replay_packets(&data, faults, gap, Duration::from_secs(600), |first, frames| {
         if wrong.is_none() {
-            wrong = mirror.apply(n, message).err();
+            wrong = mirror.apply_packet(first, frames).err();
         }
     })
     .map_err(|e| e.to_string())?;

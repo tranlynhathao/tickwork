@@ -5,7 +5,7 @@
 
 use crate::backtest::{Command, Event, Gateway, Maker, Quote, Strategy};
 use crate::book::Book;
-use crate::itch::{self, Side};
+use crate::itch::{self, Message, Side};
 use crate::risk::{Gate, Limits};
 
 /// An order on the wire: kind (`S` submit, `C` cancel), side, stock locate, shares, order number
@@ -31,6 +31,11 @@ pub fn encode(locate: u16, command: Command) -> Wire {
 
 pub struct Trader {
     pub book: Book,
+    hand: Hand,
+}
+
+/// Everything of a trader but the book, so that the book can be read from while this is changed.
+struct Hand {
     /// Indexed by stock locate.
     traders: Vec<(Quote, Maker)>,
     gateway: Gateway,
@@ -44,27 +49,48 @@ impl Trader {
     pub fn new(instruments: u16, size: u32) -> Self {
         Trader {
             book: Book::with_capacity(1 << 20),
-            traders: (0..=instruments)
-                .map(|_| (Quote::default(), Maker::new(size, i64::MAX / 2, 0)))
-                .collect(),
-            gateway: Gateway::default(),
-            pending: Vec::with_capacity(8),
-            risk: None,
+            hand: Hand {
+                traders: (0..=instruments)
+                    .map(|_| (Quote::default(), Maker::new(size, i64::MAX / 2, 0)))
+                    .collect(),
+                gateway: Gateway::default(),
+                pending: Vec::with_capacity(8),
+                risk: None,
+            },
         }
     }
 
     /// The same, with every order passing a risk gate on its way out.
     pub fn with_limits(instruments: u16, size: u32, limits: Limits) -> Self {
-        Trader { risk: Some(Gate::new(limits)), ..Trader::new(instruments, size) }
+        let mut trader = Trader::new(instruments, size);
+        trader.hand.risk = Some(Gate::new(limits));
+        trader
     }
 
     /// Takes one ITCH message and hands every order it leads to to `send`. Returns how many.
     pub fn on_frame(&mut self, frame: &[u8], mut send: impl FnMut(Wire)) -> usize {
         let Ok(message) = itch::parse(frame) else { return 0 };
-        let locate = message.header.locate;
         self.book.apply(&message);
+        self.hand.react(&self.book, &message, &mut send)
+    }
+
+    /// Takes the ITCH frames of one packet: the same orders as [`Trader::on_frame`] on each, but the
+    /// book reads ahead within the packet ([`Book::apply_all`]). `after` is told how many orders each
+    /// message led to, once they have been handed to `send`.
+    pub fn on_packet(&mut self, frames: &[u8], mut send: impl FnMut(Wire), mut after: impl FnMut(usize)) {
+        let Trader { book, hand } = self;
+        book.apply_all(itch::messages(frames).filter_map(Result::ok), |book, message, _| {
+            after(hand.react(book, message, &mut send));
+        });
+    }
+}
+
+impl Hand {
+    /// What the strategy does about a message that the book has taken.
+    fn react(&mut self, book: &Book, message: &Message<'_>, send: &mut impl FnMut(Wire)) -> usize {
+        let locate = message.header.locate;
         let Some((seen, maker)) = self.traders.get_mut(usize::from(locate)) else { return 0 };
-        let top = |side| self.book.best(locate, side).map(|l| (l.price, l.shares));
+        let top = |side| book.best(locate, side).map(|l| (l.price, l.shares));
         let quote = Quote { bid: top(Side::Buy), ask: top(Side::Sell) };
         if quote == *seen {
             return 0;

@@ -15,6 +15,10 @@
 //! sent on by UDP. It is timed to the return of the last order's send, from the moment the packet was
 //! due to be sent, and from the moment it was read from its socket. No network card or wire is
 //! involved.
+//!
+//! `bench --crowded [--out DIR] [--udp-rates 50000,200000]` measures only that, on a generated day
+//! shaped like a real one with its book full, with 1, 8 and 30 messages a packet, the trader taking
+//! them one at a time and a packet at a time.
 
 use std::fmt::Write as _;
 use std::io;
@@ -24,7 +28,7 @@ use tickwork_core::book::Book;
 use tickwork_core::hist::Histogram;
 use tickwork_core::itch::{self, Frames};
 use tickwork_core::live::{Trader, Wire};
-use tickwork_core::mold::{END_OF_SESSION, HEADER, Header, Store};
+use tickwork_core::mold::{END_OF_SESSION, HEADER, Header, Store, Stream};
 use tickwork_core::risk::Limits;
 use tickwork_core::udp::{self, Line, Receiver, SESSION};
 use tickwork_core::{spsc, synth};
@@ -182,39 +186,64 @@ struct Loopback {
     held: u64,
 }
 
-/// The first `messages` of the day, one a packet at `rate` a second, through UDP on loopback to the
-/// trader on this thread and on to a socket that reads the orders.
-fn over_udp(data: &[u8], instruments: u16, rate: u64, messages: u64) -> io::Result<Loopback> {
-    let store = Store::new(data);
-    let messages = messages.min(store.len());
+/// What goes over the wire and how the trader takes it.
+#[derive(Clone, Copy)]
+struct Sending {
+    /// Messages a second, and in each packet.
+    rate: u64,
+    per_packet: u16,
+    /// Whether the trader takes a packet's messages together.
+    together: bool,
+    /// The messages that are sent; the trader has taken those before.
+    first: u64,
+    last: u64,
+}
+
+/// Messages of the day through UDP on loopback to the trader on this thread and on to a socket that
+/// reads the orders.
+fn over_udp(store: &Store<'_>, mut trader: Trader, sending: Sending) -> io::Result<Loopback> {
+    let Sending { rate, per_packet, together, first, .. } = sending;
+    let last = sending.last.min(store.len());
     let server = udp::loopback()?;
     let mut receiver = Receiver::new([udp::loopback()?, udp::loopback()?], server.local_addr()?)?;
+    if first > 1 {
+        receiver.stream = Stream::joining();
+        receiver.stream.start_at(0, first, |_, _| {});
+    }
     let lines = receiver.lines()?;
     let (out, sink) = (udp::loopback()?, udp::loopback()?);
     let to_sink = sink.local_addr()?;
     let stop = AtomicBool::new(false);
     let start = Instant::now() + Duration::from_millis(5);
-    let due = move |number: u64| start + Duration::from_nanos((number - 1) * 1_000_000_000 / rate);
+    // A packet is due when its first message would be; all its messages share that moment.
+    let due = move |number: u64| {
+        let before = (number - first) / u64::from(per_packet) * u64::from(per_packet);
+        start + Duration::from_nanos(before * 1_000_000_000 / rate)
+    };
     std::thread::scope(|s| {
         s.spawn(|| -> io::Result<()> {
             pin(0);
             let socket = udp::loopback()?;
             let mut faultless = Line::new(udp::Faults::default(), 0);
             let mut packet = Vec::new();
-            for number in 1..=messages {
+            let mut number = first;
+            while number <= last {
                 while Instant::now() < due(number) {
                     std::hint::spin_loop();
                 }
-                store.packet(SESSION, number, 1, &mut packet);
+                let most = (last + 1 - number).min(u64::from(per_packet)) as u16;
+                let count = store.packet(SESSION, number, most, &mut packet);
+                assert_eq!(count, most, "the messages of a packet fit in one");
+                number += u64::from(count);
                 for line in lines {
                     udp::send(&socket, &packet, line)?;
                 }
-                udp::answer(&server, SESSION, &store, &mut faultless)?;
+                udp::answer(&server, SESSION, store, &mut faultless)?;
             }
-            let end = Header { session: SESSION, sequence: messages + 1, count: END_OF_SESSION };
+            let end = Header { session: SESSION, sequence: last + 1, count: END_OF_SESSION };
             let end: [u8; HEADER] = end.to_bytes();
             while !stop.load(Ordering::Relaxed) {
-                udp::answer(&server, SESSION, &store, &mut faultless)?;
+                udp::answer(&server, SESSION, store, &mut faultless)?;
                 for line in lines {
                     udp::send(&socket, &end, line)?;
                 }
@@ -234,24 +263,36 @@ fn over_udp(data: &[u8], instruments: u16, rate: u64, messages: u64) -> io::Resu
             Ok(())
         });
         pin(1);
-        let mut trader = Trader::new(instruments, 100);
         let (mut from_due, mut from_read, mut orders) = (Histogram::default(), Histogram::default(), 0);
         let mut failed = Ok(());
         let began = Instant::now();
         while !receiver.stream.finished() && failed.is_ok() {
-            let polled = receiver.poll(|read, number, message| {
-                let sent = trader.on_frame(message, |order| {
-                    if let Err(e) = udp::send(&out, &order, to_sink) {
-                        failed = Err(e);
-                    }
-                });
+            let mut send = |order: Wire| {
+                if let Err(e) = udp::send(&out, &order, to_sink) {
+                    failed = Err(e);
+                }
+            };
+            let mut timed = |read: Instant, number: u64, sent: usize| {
                 if sent > 0 {
                     let now = Instant::now();
                     from_due.record(now.saturating_duration_since(due(number)).as_nanos() as u64);
                     from_read.record(now.duration_since(read).as_nanos() as u64);
                     orders += sent as u64;
                 }
-            });
+            };
+            let polled = if together {
+                receiver.poll_packets(|read, mut number, frames| {
+                    trader.on_packet(frames, &mut send, |sent| {
+                        timed(read, number, sent);
+                        number += 1;
+                    });
+                })
+            } else {
+                receiver.poll(|read, number, message| {
+                    let sent = trader.on_frame(message, &mut send);
+                    timed(read, number, sent);
+                })
+            };
             if let Err(e) = polled {
                 failed = Err(e);
             } else if began.elapsed() > Duration::from_secs(120) {
@@ -265,9 +306,127 @@ fn over_udp(data: &[u8], instruments: u16, rate: u64, messages: u64) -> io::Resu
     })
 }
 
+/// A trader that has taken `frames`, with whatever orders that led to thrown away.
+fn warmed(instruments: u16, frames: &[&[u8]]) -> Trader {
+    let mut trader = Trader::new(instruments, 100);
+    for frame in frames {
+        trader.on_frame(frame, |order| {
+            std::hint::black_box(order);
+        });
+    }
+    trader
+}
+
+/// The messages with their lengths before them, as they are in a packet.
+fn framed(frames: &[&[u8]]) -> Vec<u8> {
+    let each = |f: &&[u8]| (f.len() as u16).to_be_bytes().into_iter().chain(f.to_vec());
+    frames.iter().flat_map(each).collect()
+}
+
+/// The day with the shape of a real one: its book filled, then messages over the network.
+fn crowded(out: Option<&String>, rates: &[u64]) -> Result<(), Box<dyn std::error::Error>> {
+    const INSTRUMENTS: u16 = 8000;
+    const WARM: usize = 3_000_000;
+    const SENT: usize = 500_000;
+    let day = synth::Crowded {
+        seed: 1,
+        instruments: INSTRUMENTS,
+        messages: WARM + SENT + 10_000,
+        resting: 1_500_000,
+    };
+    let data = synth::crowded(day);
+    let frames: Vec<&[u8]> = Frames::new(&data).filter_map(Result::ok).collect();
+    let store = Store::new(&data);
+    let pinning = pin(1);
+    let mut report = String::new();
+    writeln!(report, "input: generated, shaped like a real day; {INSTRUMENTS} instruments")?;
+    writeln!(report, "{WARM} messages taken first, to fill the book; {SENT} then measured")?;
+    writeln!(report, "threads: {pinning}")?;
+
+    // Without the network: how long the trader takes over the measured messages.
+    for per_packet in [1, 8, 30] {
+        let packets: Vec<Vec<u8>> = frames[WARM..WARM + SENT].chunks(per_packet).map(framed).collect();
+        for together in [false, true] {
+            let mut trader = warmed(INSTRUMENTS, &frames[..WARM]);
+            let t = Instant::now();
+            for packet in &packets {
+                if together {
+                    trader.on_packet(
+                        packet,
+                        |order| {
+                            std::hint::black_box(order);
+                        },
+                        |_| {},
+                    );
+                } else {
+                    for frame in Frames::new(packet).filter_map(Result::ok) {
+                        trader.on_frame(frame, |order| {
+                            std::hint::black_box(order);
+                        });
+                    }
+                }
+            }
+            let rate = SENT as f64 / t.elapsed().as_secs_f64() / 1e6;
+            let how = if together { "a packet at a time" } else { "one at a time" };
+            writeln!(report, "no network, {per_packet} a packet, taken {how}: {rate:.2} M messages/s")?;
+        }
+    }
+
+    let mut rows = Vec::new();
+    let mut csv = String::from("what,up_to_ns,messages\n");
+    for &rate in rates {
+        for per_packet in [1, 8, 30] {
+            for together in [false, true] {
+                let trader = warmed(INSTRUMENTS, &frames[..WARM]);
+                let sending = Sending {
+                    rate,
+                    per_packet,
+                    together,
+                    first: WARM as u64 + 1,
+                    last: (WARM + SENT) as u64,
+                };
+                let run = over_udp(&store, trader, sending)?;
+                let how = if together { "a packet at a time" } else { "one at a time" };
+                let name = format!("{per_packet} a packet at {rate} messages/s taken {how}");
+                writeln!(
+                    report,
+                    "{name}: {} orders, {} requests, {} messages held for an earlier one",
+                    run.orders, run.requests, run.held
+                )?;
+                for (from, h) in [("due", run.from_due), ("read", run.from_read)] {
+                    let what = format!("packet {from} to order sent; {name}");
+                    rows.push(row(&what, &h));
+                    for (ns, n) in h.buckets() {
+                        writeln!(csv, "{},{ns},{n}", what.replace(',', ""))?;
+                    }
+                }
+            }
+        }
+    }
+    writeln!(report, "\nwhat,messages,p50_ns,p99_ns,p999_ns,max_ns")?;
+    for line in rows {
+        writeln!(report, "{line}")?;
+    }
+    print!("{report}");
+    if let Some(dir) = out {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(format!("{dir}/crowded.txt"), report)?;
+        std::fs::write(format!("{dir}/crowded-histogram.csv"), csv)?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
+    if args.iter().any(|a| a == "--crowded") {
+        let rates: Vec<u64> = value("--udp-rates")
+            .map_or("50000,200000", String::as_str)
+            .split(',')
+            .map(str::parse)
+            .collect::<Result<_, _>>()?;
+        return crowded(value("--out"), &rates);
+    }
     let (data, source) = match value("--file") {
         Some(path) => (std::fs::read(path)?, path.rsplit('/').next().unwrap_or(path).to_string()),
         None => {
@@ -366,7 +525,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut network = Vec::new();
     for &rate in &udp_rates {
-        let run = over_udp(&data, instruments, rate, 500_000)?;
+        let sending = Sending { rate, per_packet: 1, together: false, first: 1, last: 500_000 };
+        let run = over_udp(&Store::new(&data), Trader::new(instruments, 100), sending)?;
         network.push(format!(
             "packet to order at {rate} messages/s: {} orders, {} requests, {} messages held for an earlier one",
             run.orders, run.requests, run.held

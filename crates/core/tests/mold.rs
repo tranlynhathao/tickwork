@@ -1,7 +1,7 @@
 use std::time::Duration;
 use tickwork_core::mold::{END_OF_SESSION, HEADER, Header, MAX_PACKET, Packet, Store, Stream};
 use tickwork_core::synth::{self, Rng};
-use tickwork_core::udp::{Faults, Line, Mirror, SESSION, replay};
+use tickwork_core::udp::{Faults, Line, Mirror, SESSION, replay, replay_packets};
 
 fn day(seed: u64, messages: usize) -> Vec<u8> {
     synth::generate(synth::Day { seed, instruments: 20, messages, ..Default::default() })
@@ -118,6 +118,30 @@ fn a_spoilt_day_over_udp() {
     assert_eq!(mirror.messages, sent.messages);
     assert!(sent.dropped > 0 && sent.reordered > 0 && sent.duplicated > 0);
     assert!(got.requests > 0, "a tenth lost on each line leaves gaps to ask for");
+}
+
+/// And a packet at a time, the book reading ahead within it.
+#[test]
+fn a_spoilt_day_over_udp_applied_by_the_packet() {
+    let data = day(11, 100_000);
+    let faults = Faults { drop: 0.1, duplicate: 0.05, reorder: 0.1, seed: 11 };
+    let mut mirror = Mirror::new(&data);
+    let mut together = 0;
+    let (sent, got) = replay_packets(
+        &data,
+        faults,
+        Duration::from_micros(50),
+        Duration::from_secs(120),
+        |first, frames| {
+            let before = mirror.messages;
+            mirror.apply_packet(first, frames).unwrap();
+            together = together.max(mirror.messages - before);
+        },
+    )
+    .unwrap();
+    mirror.finish().unwrap();
+    assert_eq!(mirror.messages, sent.messages);
+    assert!(got.requests > 0 && together > 12, "{together} messages at once at the most");
 }
 
 /// Found by fuzzing: a packet whose last message has the number just under the largest.

@@ -19,48 +19,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use tickwork_core::book::Book;
-use tickwork_core::itch;
+use tickwork_core::itch::{self, CHUNK, pieces};
 use tickwork_core::refbook::RefBook;
-
-const CHUNK: usize = 1 << 24;
-
-/// Calls `each` with successive pieces of the input, every one a whole number of frames. The last
-/// holds whatever is left, a cut frame included.
-fn pieces(input: &mut dyn Read, mut each: impl FnMut(&[u8]) -> Result<(), String>) -> Result<u64, String> {
-    let mut buffer = vec![0u8; CHUNK];
-    let (mut held, mut bytes) = (0, 0u64);
-    loop {
-        let mut end = false;
-        while held < buffer.len() && !end {
-            let n = input.read(&mut buffer[held..]).map_err(|e| e.to_string())?;
-            held += n;
-            bytes += n as u64;
-            end = n == 0;
-        }
-        let whole = if end { held } else { frames_end(&buffer[..held]) };
-        if whole > 0 {
-            each(&buffer[..whole])?;
-        }
-        if end {
-            return Ok(bytes);
-        }
-        buffer.copy_within(whole..held, 0);
-        held -= whole;
-    }
-}
-
-/// Where the last whole frame ends.
-fn frames_end(data: &[u8]) -> usize {
-    let mut at = 0;
-    while at + 2 <= data.len() {
-        let next = at + 2 + usize::from(u16::from_be_bytes([data[at], data[at + 1]]));
-        if next > data.len() {
-            break;
-        }
-        at = next;
-    }
-    at
-}
 
 /// What the day held, counted from the messages.
 struct Day {

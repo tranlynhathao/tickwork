@@ -4,6 +4,7 @@
 //! from the input: symbols and unmodelled payloads are slices of it, integers are decoded in place.
 
 use std::fmt;
+use std::io::Read;
 
 /// Prices are integers in ten-thousandths of a dollar.
 pub type Price = u32;
@@ -279,6 +280,50 @@ impl<'a> Iterator for Frames<'a> {
 /// Every message of a file; a message that cannot be read is an `Err`, and reading goes on.
 pub fn messages(data: &[u8]) -> impl Iterator<Item = Result<Message<'_>, Error>> {
     Frames::new(data).map(|f| f.and_then(parse))
+}
+
+/// How much [`pieces`] reads at a time.
+pub const CHUNK: usize = 1 << 24;
+
+/// Calls `each` with successive pieces of a day too large to hold, every one a whole number of
+/// frames; the last holds whatever is left, a cut frame included. Returns the bytes read.
+pub fn pieces(
+    input: &mut dyn Read,
+    mut each: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, String> {
+    let mut buffer = vec![0u8; CHUNK];
+    let (mut held, mut bytes) = (0, 0u64);
+    loop {
+        let mut end = false;
+        while held < buffer.len() && !end {
+            let n = input.read(&mut buffer[held..]).map_err(|e| e.to_string())?;
+            held += n;
+            bytes += n as u64;
+            end = n == 0;
+        }
+        let whole = if end { held } else { frames_end(&buffer[..held]) };
+        if whole > 0 {
+            each(&buffer[..whole])?;
+        }
+        if end {
+            return Ok(bytes);
+        }
+        buffer.copy_within(whole..held, 0);
+        held -= whole;
+    }
+}
+
+/// Where the last whole frame ends.
+fn frames_end(data: &[u8]) -> usize {
+    let mut at = 0;
+    while at + 2 <= data.len() {
+        let next = at + 2 + usize::from(u16::from_be_bytes([data[at], data[at + 1]]));
+        if next > data.len() {
+            break;
+        }
+        at = next;
+    }
+    at
 }
 
 /// Appends a framed message: the inverse of [`parse`]. `Other`, `rest` and `payload` bytes are
