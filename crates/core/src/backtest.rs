@@ -153,12 +153,22 @@ impl Resting {
     }
 
     /// Whether the execution that took `removed` out of the book, on this order's side, would have
-    /// met this order first: it traded with an order that came later or at a worse price.
+    /// met this order first: it traded beyond this order's price, or at it with an order that came
+    /// later. What counts is the price traded at, not the price shown: an order can rank at a better
+    /// price than the feed shows for it, and trading there says nothing about a price further on.
     pub(crate) fn passed_over(&self, removed: &Removed) -> bool {
+        let Some(at) = removed.traded_at else { return false };
+        if self.beyond(at) {
+            return true;
+        }
+        at == self.price && removed.price == self.price && !self.ahead.contains_key(&removed.order)
+    }
+
+    /// Whether `price` is past this order's: a trade there would have gone through it.
+    pub(crate) fn beyond(&self, price: Price) -> bool {
         match self.side {
-            _ if removed.price == self.price => !self.ahead.contains_key(&removed.order),
-            Side::Buy => removed.price < self.price,
-            Side::Sell => removed.price > self.price,
+            Side::Buy => price < self.price,
+            Side::Sell => price > self.price,
         }
     }
 
