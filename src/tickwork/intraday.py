@@ -136,8 +136,8 @@ def _tables(found: dict) -> list[tuple[str, list[str], list[list[str]]]]:
                     percent(-book["impact"][i]),
                     percent(book["net"][i]),
                     f"{book['traded'][i]:.1f}",
-                    f"{earned:+.3f}",
-                    f"{paid:.3f}",
+                    "-" if math.isnan(earned) else f"{earned:+.3f}",
+                    "-" if math.isnan(paid) else f"{paid:.3f}",
                 ]
             )
         return out
@@ -158,8 +158,8 @@ def _tables(found: dict) -> list[tuple[str, list[str], list[list[str]]]]:
         each.append(
             [
                 row["formula"],
-                f"{earned:+.3f}",
-                f"{paid:.3f}",
+                "-" if math.isnan(earned) else f"{earned:+.3f}",
+                "-" if math.isnan(paid) else f"{paid:.3f}",
                 f"{int(np.sum(row['gross'] > 0))} of {found['days']}",
                 percent(float(np.mean(row["gross"]))),
                 percent(float(np.mean(row["net"]))),
@@ -213,14 +213,24 @@ def verdict(found: dict) -> str:
         f"on average {100 * mean:+.2f}% of the capital a day with a standard error of {100 * error:.2f}%. "
     )
     if paid > earned:
-        ratio = f"{paid / earned:.0f} times what it earned" if earned > 0 else "while it earned nothing"
+        ratio = (
+            f"they are {paid / earned:.0f} times what it earned"
+            if earned > 0
+            else "the formulas earned nothing against them"
+        )
         out += (
-            f"The costs can be relied on: they are read off every minute of every name, and they are {ratio}. "
+            f"The costs can be relied on: they are read off every minute of every name, and {ratio}. "
             f"The typical half spread of the most liquid day, {cheapest:.2f} basis points, is already "
             f"{'more' if cheapest > earned else 'less'} than what a dollar traded earned. "
         )
     else:
         out += "It earned more than it paid, which seven days spread over a year cannot tell from luck. "
+    always = sum(int(np.sum(row["gross"] > 0)) == found["days"] for row in found["formulas"])
+    out += (
+        f"Of {len(found['formulas'])} formulas taken one by one, {always} earned before costs on all "
+        f"{found['days']} days; a coin tossed each day would give about "
+        f"{len(found['formulas']) / 2 ** found['days']:.1f} such. "
+    )
     out += (
         f"Whether the small return before costs is real cannot be told from {found['days']} days picked by what "
         "NASDAQ happens to publish: they say nothing about other regimes, and the day-to-day spread above is the "
