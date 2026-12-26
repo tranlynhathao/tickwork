@@ -1,6 +1,7 @@
-# One whole day of NASDAQ's public sample data: through both books, or through the grading of the
-# fill rule. The file is downloaded by the runner and goes away with it: it is not cached, not
-# uploaded, and only counts and times are printed.
+# NASDAQ's public sample data: one whole day through both books or through the grading of the fill
+# rule, or one-minute bars of seven days with the report on them. The files are downloaded by the
+# runner and go away with it, and so do the bars: they are not cached and not uploaded, and only
+# counts, times and figures over all names are printed or kept.
 name: real day
 
 on:
@@ -10,9 +11,9 @@ on:
         description: file name under https://emi.nasdaq.com/ITCH/Nasdaq ITCH/
         default: 01302019.NASDAQ_ITCH50.gz
       what:
-        description: check the book against the plain one, or grade the fill rule
+        description: check the book against the plain one, grade the fill rule, or report on seven days of bars
         type: choice
-        options: [verify, grade]
+        options: [verify, grade, bars]
         default: verify
 
 permissions:
@@ -23,6 +24,7 @@ env:
 
 jobs:
   day:
+    if: inputs.what != 'bars'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     defaults:
@@ -66,3 +68,42 @@ jobs:
         with:
           name: real-day
           path: day.txt
+
+  bars:
+    if: inputs.what == 'bars'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: cargo build --release --bin bars
+      - run: uv sync --extra paper
+      - name: One-minute bars of seven days, a day at a time
+        run: |
+          df -h / /mnt
+          sudo mkdir -p /mnt/day && sudo chown "$USER" /mnt/day
+          for day in 2019-01-30 2019-03-27 2019-07-30 2019-08-30 2019-10-30 2019-12-30 2020-01-30; do
+            file="${day:5:2}${day:8:2}${day:0:4}.NASDAQ_ITCH50.gz"
+            curl -sS --fail --retry 3 -o /mnt/day/day.gz "https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/$file"
+            echo "$file $(stat -c %s /mnt/day/day.gz) bytes, SHA-256 $(sha256sum /mnt/day/day.gz | cut -d' ' -f1)" | tee -a days.txt
+            gunzip -c /mnt/day/day.gz | target/release/bars - "$day" > "/mnt/day/$day.csv"
+            rm /mnt/day/day.gz
+            echo "$day: $(($(wc -l < "/mnt/day/$day.csv") - 1)) bars" | tee -a days.txt
+          done
+          { head -1 /mnt/day/2019-01-30.csv; for f in /mnt/day/20*.csv; do tail -n +2 "$f"; done; } > /mnt/day/bars.csv
+      - name: The report, on the ten examples and on the paper's formulas
+        run: |
+          mkdir -p reports
+          cp days.txt reports/
+          echo "commit $GITHUB_SHA, run $GITHUB_RUN_ID" | tee -a reports/days.txt
+          uv run tickwork report /mnt/day/bars.csv --universe 500 --out reports/examples.html | tee reports/examples.txt
+          uv run tickwork report /mnt/day/bars.csv --universe 500 --paper --out reports/paper.html | tee reports/paper.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bars-report
+          path: reports

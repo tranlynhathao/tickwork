@@ -13,12 +13,18 @@ import pandas as pd
 YEAR = 252
 
 
-def forward_returns(close: np.ndarray, delay: int = 1, horizon: int = 1) -> np.ndarray:
+def forward_returns(
+    close: np.ndarray, delay: int = 1, horizon: int = 1, session: np.ndarray | None = None
+) -> np.ndarray:
     """For a signal known at the close of day t: the return from the close of t + ``delay``, over
-    ``horizon`` days."""
+    ``horizon`` days. With ``session``, bars are of parts of days, and no return runs from one
+    session into another."""
     out = np.full(close.shape, np.nan)
-    if len(close) > delay + horizon:
-        out[: -(delay + horizon)] = close[delay + horizon :] / close[delay:-horizon] - 1
+    ahead = delay + horizon
+    if len(close) > ahead:
+        out[:-ahead] = close[ahead:] / close[delay:-horizon] - 1
+        if session is not None:
+            out[:-ahead][session[:-ahead] != session[ahead:]] = np.nan
     return out
 
 
@@ -154,6 +160,33 @@ class Costs:
     max_share: float | None = 0.05
     window: int = 20
     """Days behind the usual traded value and the volatility."""
+    measured: "Measured | None" = None
+    """Costs read off the order books, which then replace the assumed spread, impact and borrowing."""
+
+
+@dataclass(frozen=True, eq=False)
+class Measured:
+    """What trading cost, read off the order books: one value per bar and stock, in basis points of
+    the midpoint."""
+
+    half_spread: np.ndarray
+    sizes: tuple[float, ...]
+    """Dollars taken at once, rising."""
+    walk: np.ndarray
+    """``(sizes, bars, stocks)``: what taking that much paid above the midpoint."""
+    flat: np.ndarray
+    """The bars at which whatever is held has to be sold: nothing is carried into another session."""
+
+    def cost(self, dollars: np.ndarray) -> np.ndarray:
+        """What each trade of so many dollars pays: the half spread for a trade of nothing, along
+        straight lines between the measured sizes, and no more than at the largest beyond it."""
+        out = self.half_spread.copy()
+        below, at_below = 0.0, self.half_spread
+        for size, at in zip(self.sizes, self.walk, strict=True):
+            part = np.clip((dollars - below) / (size - below), 0.0, 1.0)
+            out += part * (at - at_below)
+            below, at_below = size, at
+        return out
 
 
 ITEMS = {
@@ -192,8 +225,12 @@ def execute(
     left. ``traded`` is the value traded and ``size`` the value held, long and short together.
 
     With ``band``, a stock is left as it is while it is within ``band`` of its target, and otherwise
-    brought to the edge of the band."""
-    return _earned(_trade(target, forward, adv, sigma, costs, band), forward)
+    brought to the edge of the band.
+
+    With measured costs every row is kept: the bars on which nothing can be earned any more are
+    where the book is sold, and that is paid for."""
+    days = _trade(target, forward, adv, sigma, costs, band)
+    return days if costs.measured is not None else _earned(days, forward)
 
 
 def _earned(days: dict, forward: np.ndarray) -> dict:
@@ -209,6 +246,11 @@ def _trade(target, forward, adv, sigma, costs: Costs, band) -> dict:
     if costs.max_share is not None:
         most = costs.max_share * np.nan_to_num(adv) / costs.capital
     most = np.where(known, most, 0.0)
+    measured = costs.measured
+    if measured is not None:
+        target = np.where(measured.flat[:, None], 0.0, target)
+        most = np.where(measured.flat[:, None], np.inf, most)
+        band = None if band is None else np.where(measured.flat[:, None], 0.0, band)
     held = np.zeros(target.shape)
     now = np.zeros(target.shape[1])
     for t in range(len(target)):
@@ -221,9 +263,17 @@ def _trade(target, forward, adv, sigma, costs: Costs, band) -> dict:
     returns = np.nan_to_num(forward)
     ideal = np.sum(target * returns, axis=1)
     gross = np.sum(held * returns, axis=1)
-    spread = size.sum(axis=1) * costs.half_spread_bps * 1e-4
-    impact = costs.impact * np.sum(size * np.nan_to_num(sigma) * np.sqrt(share), axis=1)
-    borrow = np.maximum(-held, 0).sum(axis=1) * costs.borrow_percent / 100 / YEAR
+    if measured is None:
+        spread = size.sum(axis=1) * costs.half_spread_bps * 1e-4
+        impact = costs.impact * np.sum(size * np.nan_to_num(sigma) * np.sqrt(share), axis=1)
+        borrow = np.maximum(-held, 0).sum(axis=1) * costs.borrow_percent / 100 / YEAR
+    else:
+        # The half spread, and what walking further into the book added to it. Nothing is borrowed
+        # over night.
+        # A stock never quoted in a session has no cost there, and nothing is traded in it.
+        spread = np.sum(size * np.nan_to_num(measured.half_spread), axis=1) * 1e-4
+        impact = np.sum(size * np.nan_to_num(measured.cost(size * costs.capital)), axis=1) * 1e-4 - spread
+        borrow = np.zeros(len(size))
     return {
         "ideal": ideal,
         "gross": gross,
@@ -252,9 +302,13 @@ def band_shape(adv: np.ndarray, sigma: np.ndarray, costs: Costs) -> np.ndarray:
     of that size costs in the stock, as a share of the mean over the stocks that day."""
     names = adv.shape[1]
     known = np.isfinite(adv) & np.isfinite(sigma) & (adv > 0)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        impact = costs.impact * sigma * np.sqrt(costs.capital / names / adv)
-    cost = np.where(known, costs.half_spread_bps * 1e-4 + impact, 0.0)
+    if costs.measured is None:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            impact = costs.impact * sigma * np.sqrt(costs.capital / names / adv)
+        each = costs.half_spread_bps * 1e-4 + impact
+    else:
+        each = np.nan_to_num(costs.measured.cost(np.full(adv.shape, costs.capital / names))) * 1e-4
+    cost = np.where(known, each, 0.0)
     total, count = cost.sum(axis=1, keepdims=True), known.sum(axis=1, keepdims=True)
     mean = np.divide(total, count, out=np.zeros_like(total), where=count > 0)
     relative = np.divide(cost, mean, out=np.where(known, 1.0, 0.0), where=mean > 0)
@@ -338,6 +392,7 @@ def walk_forward(
     train: int = 252,
     test: int = 63,
     delay: int = 1,
+    session: np.ndarray | None = None,
 ) -> dict:
     """Combines the signals as one would have had to: every ``test`` days the formulas are weighed on
     the ``train`` days before, and those weights are held until the next time.
@@ -348,7 +403,7 @@ def walk_forward(
     if train <= delay + 2 or days <= train:
         raise ValueError(f"walk-forward needs more than {train} days of data and a longer train than delay")
     each = np.stack([weights(s) for s in signals])
-    forward = forward_returns(close, delay)
+    forward = forward_returns(close, delay, session=session)
     returns = np.einsum("kdn,dn->dk", each, np.nan_to_num(forward))
     ics = np.full((days, len(signals)), np.nan)
     known = ~np.isnan(forward).all(axis=1)

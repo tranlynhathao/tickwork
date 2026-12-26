@@ -1,6 +1,7 @@
 //! Reads NASDAQ TotalView-ITCH 5.0 and rebuilds the order book of every instrument.
 
 pub mod backtest;
+pub mod bars;
 pub mod book;
 pub mod desk;
 pub mod grade;

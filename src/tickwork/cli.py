@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import tickwork
-from tickwork import data, paper, research
+from tickwork import data, intraday, paper, research
 from tickwork import report as reporting
 from tickwork.examples import EXAMPLES
 
@@ -48,7 +48,7 @@ def _score(args, panel: data.Panel, formulas: list[str]) -> None:
 
 
 def _report(args) -> None:
-    panel = data.load(args.data)
+    panel = data.load(args.data, args.universe)
     # The paper's formulas are WorldQuant's: the page gives their numbers, not their text.
     named = paper.formulas(panel) if args.paper else None
     formulas = list(named.values()) if named else args.formula or list(EXAMPLES.values())
@@ -67,6 +67,13 @@ def _report(args) -> None:
         neutralize=not args.no_neutralize,
     )
     ledger, key = research.Ledger(args.ledger), _fingerprint(panel)
+    if panel.measured is not None:
+        # Bars read off the order books: the costs are measured, not the ones given here.
+        labels = list(named) if named else None
+        found = intraday.study(panel, formulas, args.capital, args.delay, labels)
+        Path(args.out).write_text(intraday.render(found), encoding="utf-8")
+        print(f"{intraday.summary(found)}\n{args.out}")
+        return
     found = reporting.study(panel, formulas, settings, ledger, key, list(named) if named else None)
     Path(args.out).write_text(reporting.render(found), encoding="utf-8")
     main = found["methods"][args.method]
@@ -129,6 +136,7 @@ def main() -> None:
     rp.add_argument("formula", nargs="*", help="the project's ten examples if none is given")
     rp.add_argument("--paper", action="store_true", help="the formulas of the paper, from your own copy")
     rp.add_argument("--out", default="report.html")
+    rp.add_argument("--universe", type=int, help="keep the names that traded the most on the first day")
     costs = research.Costs()
     rp.add_argument("--capital", type=float, default=costs.capital, help="dollars the book holds")
     rp.add_argument(
