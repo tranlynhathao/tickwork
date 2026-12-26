@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use tickwork_core::itch::{Frames, Side};
 use tickwork_core::live::Trader;
-use tickwork_core::synth;
+use tickwork_core::synth::{self, Rng};
 
 /// After every message our orders, as sent, stand at the best price of each side that has one.
 #[test]
@@ -34,4 +34,31 @@ fn orders_follow_the_best_price() {
         }
     }
     assert!(orders > 1_000, "{orders}");
+}
+
+/// However the day is cut into packets, a packet at a time sends the orders that a message at a
+/// time does, after the same messages.
+#[test]
+fn packets_lead_to_the_same_orders() {
+    let day = synth::Crowded { seed: 4, instruments: 40, messages: 60_000, resting: 5_000 };
+    let data = synth::crowded(day);
+    let frames: Vec<&[u8]> = Frames::new(&data).map(Result::unwrap).collect();
+    let mut one = Trader::new(day.instruments, 100);
+    let mut expected = Vec::new();
+    let counts: Vec<usize> =
+        frames.iter().map(|frame| one.on_frame(frame, |wire| expected.push(wire))).collect();
+    let mut packed = Trader::new(day.instruments, 100);
+    let (mut rng, mut at, mut got, mut after) = (Rng(7), 0, Vec::new(), Vec::new());
+    while at < frames.len() {
+        let n = (1 + rng.below(40) as usize).min(frames.len() - at);
+        let packet: Vec<u8> = frames[at..at + n]
+            .iter()
+            .flat_map(|f| (f.len() as u16).to_be_bytes().into_iter().chain(f.iter().copied()))
+            .collect();
+        packed.on_packet(&packet, |wire| got.push(wire), |orders| after.push(orders));
+        at += n;
+    }
+    assert!(expected.len() > 200, "{}", expected.len());
+    assert_eq!(got, expected);
+    assert_eq!(after, counts);
 }

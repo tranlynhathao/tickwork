@@ -307,6 +307,8 @@ pub struct Receiver {
     server: SocketAddr,
     pub stream: Stream,
     buffer: Box<[u8]>,
+    /// What the last packet completed, as ITCH frames.
+    batch: Vec<u8>,
     start: Instant,
 }
 
@@ -318,6 +320,7 @@ impl Receiver {
             server,
             stream: Stream::new(None),
             buffer: vec![0; 1 << 16].into(),
+            batch: Vec::new(),
             start: Instant::now(),
         })
     }
@@ -338,10 +341,41 @@ impl Receiver {
             // An unreadable packet is counted by the stream; what it held is asked for again.
             let _ = self.stream.on_packet(now, &self.buffer[..n], |number, m| deliver(at, number, m));
         }
+        self.ask_again()?;
+        Ok(read)
+    }
+
+    /// Like [`Receiver::poll`], but hands over together all that one packet completes: the time the
+    /// packet was read, the number of the first message and the messages as ITCH frames.
+    pub fn poll_packets(&mut self, mut deliver: impl FnMut(Instant, u64, &[u8])) -> io::Result<usize> {
+        let mut read = 0;
+        for socket in [&self.lines[0], &self.lines[1], &self.ask] {
+            let Some((n, _)) = receive(socket, &mut self.buffer)? else { continue };
+            let at = Instant::now();
+            let now = at.duration_since(self.start).as_nanos() as u64;
+            read += 1;
+            let (batch, mut first) = (&mut self.batch, None);
+            batch.clear();
+            let _ = self.stream.on_packet(now, &self.buffer[..n], |number, m| {
+                first.get_or_insert(number);
+                // Every message came with a length of two bytes, so it has one.
+                batch.extend_from_slice(&(m.len() as u16).to_be_bytes());
+                batch.extend_from_slice(m);
+            });
+            if let Some(first) = first {
+                deliver(at, first, batch);
+            }
+        }
+        self.ask_again()?;
+        Ok(read)
+    }
+
+    /// Sends the request for missing messages, if one is due.
+    fn ask_again(&mut self) -> io::Result<()> {
         if let Some(request) = self.stream.request(self.start.elapsed().as_nanos() as u64) {
             send(&self.ask, &request, self.server)?;
         }
-        Ok(read)
+        Ok(())
     }
 }
 
@@ -354,6 +388,22 @@ pub fn replay(
     timeout: Duration,
     mut on_message: impl FnMut(u64, &[u8]),
 ) -> io::Result<(Sent, Stats)> {
+    replay_packets(data, faults, gap, timeout, |first, frames| {
+        for (number, message) in (first..).zip(itch::Frames::new(frames).filter_map(Result::ok)) {
+            on_message(number, message);
+        }
+    })
+}
+
+/// [`replay`], but handing over together all that one packet completes: the number of the first
+/// message and the messages as ITCH frames.
+pub fn replay_packets(
+    data: &[u8],
+    faults: Faults,
+    gap: Duration,
+    timeout: Duration,
+    mut on_packet: impl FnMut(u64, &[u8]),
+) -> io::Result<(Sent, Stats)> {
     let server = loopback()?;
     let mut receiver = Receiver::new([loopback()?, loopback()?], server.local_addr()?)?;
     let lines = receiver.lines()?;
@@ -365,7 +415,7 @@ pub fn replay(
         let publisher = s.spawn(|| publish(&feed, &server, &stop, &progress));
         let mut result = Ok(());
         while !receiver.stream.finished() {
-            match receiver.poll(|_, number, message| on_message(number, message)) {
+            match receiver.poll_packets(|_, first, frames| on_packet(first, frames)) {
                 Ok(0) => std::thread::yield_now(),
                 Ok(_) => {}
                 Err(e) => {
@@ -534,6 +584,54 @@ impl<'a> Mirror<'a> {
             return Err(here("order counts differ"));
         }
         Ok(())
+    }
+
+    /// Takes what one packet completed, the ITCH frames from the message `first` on, into the book
+    /// from the network by [`Book::apply_all`], and compares after every message as
+    /// [`Mirror::apply`] does.
+    pub fn apply_packet(&mut self, first: u64, frames: &[u8]) -> Result<(), String> {
+        let here = |number: u64, e: &str| format!("message {number}: {e}");
+        let mut number = first;
+        for frame in itch::Frames::new(frames) {
+            let frame = frame.map_err(|e| here(number, &e.to_string()))?;
+            if number != self.messages + 1 + (number - first) {
+                return Err(here(number, "out of order"));
+            }
+            if self.file.message(number) != Some(frame) {
+                return Err(here(number, "bytes differ from the file"));
+            }
+            number += 1;
+        }
+        let (from_file, mut wrong, mut unreadable) = (&mut self.from_file, Ok(()), Vec::new());
+        let mut at = first;
+        let readable = itch::messages(frames).filter_map(|item| {
+            if item.is_err() {
+                unreadable.push(at);
+            }
+            at += 1;
+            item.ok()
+        });
+        self.from_network.apply_all(readable, |from_network, msg, effect| {
+            if wrong.is_err() {
+                return;
+            }
+            from_file.apply(msg);
+            let touched = effect
+                .removed
+                .map(|r| (r.locate, r.side, r.price))
+                .into_iter()
+                .chain(effect.added.map(|a| (a.locate, a.side, a.price)));
+            for (locate, side, price) in touched {
+                if wrong.is_ok() {
+                    wrong = from_file.compare_level(from_network, locate, side, price);
+                }
+            }
+            if wrong.is_ok() && from_file.len() != from_network.len() {
+                wrong = Err("order counts differ".into());
+            }
+        });
+        self.messages = number - 1;
+        wrong.map_err(|e| format!("in the packet from message {first}: {e}"))
     }
 
     /// Every message of the file has arrived and the whole books are equal.
