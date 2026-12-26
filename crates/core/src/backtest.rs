@@ -14,7 +14,7 @@
 //!
 //! Money is counted in integers of a ten-thousandth of a dollar.
 
-use crate::book::{Book, Effect, Removed};
+use crate::book::{Added, Book, Effect, Removed};
 use crate::itch::{Message, Price, Side};
 use crate::synth::{Rng, TICK};
 use rustc_hash::FxHashMap;
@@ -142,6 +142,48 @@ pub struct Resting {
 }
 
 impl Resting {
+    pub(crate) fn new(
+        order: u64,
+        side: Side,
+        price: Price,
+        shares: u32,
+        ahead: impl IntoIterator<Item = (u64, u32)>,
+    ) -> Resting {
+        Resting { order, side, price, shares, ahead: ahead.into_iter().collect() }
+    }
+
+    /// Whether the execution that took `removed` out of the book, on this order's side, would have
+    /// met this order first: it traded with an order that came later or at a worse price.
+    pub(crate) fn passed_over(&self, removed: &Removed) -> bool {
+        match self.side {
+            _ if removed.price == self.price => !self.ahead.contains_key(&removed.order),
+            Side::Buy => removed.price < self.price,
+            Side::Sell => removed.price > self.price,
+        }
+    }
+
+    /// Whether a new order on the other side reaches this order's price.
+    pub(crate) fn reached_by(&self, added: &Added) -> bool {
+        match self.side {
+            Side::Buy => added.price <= self.price,
+            Side::Sell => added.price >= self.price,
+        }
+    }
+
+    /// Takes what left the book off the orders ahead.
+    pub(crate) fn move_up(&mut self, removed: &Removed) {
+        if let Some(ahead) = self.ahead.get_mut(&removed.order) {
+            *ahead = ahead.saturating_sub(removed.shares);
+            if removed.gone || *ahead == 0 {
+                self.ahead.remove(&removed.order);
+            }
+        }
+    }
+
+    pub(crate) fn orders_ahead(&self) -> usize {
+        self.ahead.len()
+    }
+
     pub fn shares_ahead(&self) -> u64 {
         self.ahead.values().map(|&s| u64::from(s)).sum()
     }
@@ -366,37 +408,22 @@ impl Sim {
         self.resting.retain(|r| r.shares > 0);
     }
 
-    fn on_market(&mut self, now: u64, effect: Effect) {
-        if let Some(Removed { order, side, price, shares, traded_at, gone, .. }) = effect.removed {
-            if traded_at.is_some() {
-                // Worse for the resting side: bids below ours, asks above ours.
-                self.hit(now, side, shares, |r| match side {
-                    _ if r.price == price => !r.ahead.contains_key(&order),
-                    Side::Buy => price < r.price,
-                    Side::Sell => price > r.price,
-                });
+    pub(crate) fn on_market(&mut self, now: u64, effect: Effect) {
+        if let Some(removed) = effect.removed {
+            if removed.traded_at.is_some() {
+                self.hit(now, removed.side, removed.shares, |r| r.passed_over(&removed));
             }
-            for r in &mut self.resting {
-                if let Some(ahead) = r.ahead.get_mut(&order) {
-                    *ahead = ahead.saturating_sub(shares);
-                    if gone || *ahead == 0 {
-                        r.ahead.remove(&order);
-                    }
-                }
-            }
-            if gone {
-                self.taken.remove(&order);
+            self.resting.iter_mut().for_each(|r| r.move_up(&removed));
+            if removed.gone {
+                self.taken.remove(&removed.order);
             }
         }
         if let Some(added) = effect.added {
-            self.hit(now, added.side.opposite(), added.shares, |r| match r.side {
-                Side::Buy => added.price <= r.price,
-                Side::Sell => added.price >= r.price,
-            });
+            self.hit(now, added.side.opposite(), added.shares, |r| r.reached_by(&added));
         }
     }
 
-    fn on_command(&mut self, now: u64, command: Command) {
+    pub(crate) fn on_command(&mut self, now: u64, command: Command) {
         match command {
             Command::Cancel(order) => {
                 if let Some(at) = self.resting.iter().position(|r| r.order == order) {
@@ -438,8 +465,8 @@ impl Sim {
                     self.fill(now, order, side, at, take, false);
                 }
                 if shares > 0 {
-                    let ahead = self.book.queue(locate, side, price).collect();
-                    self.resting.push(Resting { order, side, price, shares, ahead });
+                    let ahead = self.book.queue(locate, side, price);
+                    self.resting.push(Resting::new(order, side, price, shares, ahead));
                 }
             }
         }

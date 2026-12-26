@@ -32,6 +32,11 @@ jobs:
         run: cargo run --release --bin feed
       - name: Many instruments on one account behind the risk gate, twice the same
         run: cargo run --release --bin desk -- --loss 300
+      - name: The fill rule graded on a generated day
+        shell: bash
+        run: |
+          cargo run --release --bin synth -- --messages 1000000 --instruments 500 --resting 100000 > made.itch
+          cargo run --release --bin grade -- made.itch --one-in 20 --any-time
       - name: Model-check the queue
         run: RUSTFLAGS="--cfg loom" cargo test --release -p tickwork-core --test spsc_loom
 

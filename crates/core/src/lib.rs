@@ -3,6 +3,7 @@
 pub mod backtest;
 pub mod book;
 pub mod desk;
+pub mod grade;
 pub mod hist;
 mod index;
 pub mod itch;
