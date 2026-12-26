@@ -283,6 +283,120 @@ function market(tw) {
   };
 }
 
+// One real order beside the copy of it that the simulator follows.
+function fills(tw) {
+  const run = tw.fills(DAY.seed);
+  let shown = 0;
+  const rule = () => document.querySelector("input[name=rule]:checked").value;
+
+  // The book around the order as bands, the order as a line with a dot where it traded, and under
+  // them the shares ahead of it.
+  function draw(canvas, one, ahead, traded) {
+    const { g, w, h } = surface(canvas);
+    const pad = { left: 8, right: 52, top: 6, bottom: 18 };
+    const width = w - pad.left - pad.right;
+    const map = (h - pad.top - pad.bottom) * 0.66, queue = h - pad.top - pad.bottom - map - 26;
+    const last = one.at.at(-1), first = one.at[0];
+    const x = (message) => pad.left + ((message - first) / (last - first || 1)) * width;
+    const row = map / one.rows;
+    const y = (price) => pad.top + map - ((price - one.low) / run.tick + 0.5) * row;
+    const sizes = one.grid.filter((v) => v).map(Math.abs).sort((p, q) => p - q);
+    const full = sizes[Math.floor(sizes.length * 0.95)] || 1;
+    one.grid.forEach((v, i) => {
+      if (!v) return;
+      const column = Math.floor(i / one.rows), price = one.low + (i % one.rows) * run.tick;
+      const until = column + 1 < one.at.length ? one.at[column + 1] : last;
+      g.fillStyle = css(v > 0 ? "--bid" : "--ask");
+      g.globalAlpha = 0.12 + 0.6 * Math.min(1, Math.abs(v) / full);
+      g.fillRect(x(one.at[column]), y(price) - row / 2, Math.max(1, x(until) - x(one.at[column])), row - 1);
+    });
+    g.globalAlpha = 1;
+
+    // The order, from when it was placed until it had traded whole, or to the edge.
+    const done = traded.find((f) => f[1] >= one.shares);
+    const end = done ? done[0] : last;
+    g.strokeStyle = css("--ours");
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(x(one.placed), y(one.price));
+    g.lineTo(x(Math.min(end, last)), y(one.price));
+    g.stroke();
+    g.fillStyle = css("--ours");
+    for (const [message] of traded) {
+      g.beginPath();
+      g.arc(x(Math.min(message, last)), y(one.price), 5, 0, 7);
+      g.fill();
+    }
+    g.fillStyle = css("--soft");
+    g.textAlign = "left";
+    g.textBaseline = "middle";
+    for (let r = 0; r < one.rows; r += 3) g.fillText(price(one.low + r * run.tick), w - pad.right + 6, y(one.low + r * run.tick));
+
+    // The line ahead of it.
+    const top = pad.top + map + 26;
+    const high = Math.max(1, ...one.known, ...one.guessed);
+    const qy = (v) => top + queue - (v / high) * queue;
+    g.textBaseline = "alphabetic";
+    g.fillText("shares ahead", pad.left, top - 8);
+    g.textAlign = "right";
+    g.fillText(shares(high), w - pad.right, top - 8);
+    g.strokeStyle = css("--line");
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(pad.left, qy(0));
+    g.lineTo(w - pad.right, qy(0));
+    g.stroke();
+    g.strokeStyle = css("--ink");
+    g.lineWidth = 2;
+    g.beginPath();
+    ahead.forEach((v, i) => {
+      const to = Math.min(one.at[i], end);
+      if (i) g.lineTo(x(to), qy(ahead[i - 1]));
+      g[i ? "lineTo" : "moveTo"](x(to), qy(v));
+    });
+    g.stroke();
+    g.fillStyle = css("--soft");
+    g.textAlign = "left";
+    g.fillText("placed", x(one.placed), h - 4);
+    g.textAlign = "right";
+    g.fillText(`${shares(last - one.placed)} messages later`, w - pad.right, h - 4);
+  }
+
+  const after = (one, traded) => {
+    const done = traded.find((f) => f[1] >= one.shares);
+    if (done) return `traded all ${shares(one.shares)} shares ${shares(done[0] - one.placed)} messages after it was placed`;
+    const some = traded.at(-1);
+    return some ? `traded only ${shares(some[1])} of its ${shares(one.shares)} shares` : "did not trade at all";
+  };
+
+  function show() {
+    const one = run.examples[shown % run.examples.length];
+    const which = rule();
+    draw($("was"), one, one.known, one.fills.real);
+    draw($("copy"), one, one[which], one.fills[which]);
+    const side = one.side > 0 ? "buy" : "sell";
+    $("was-says").textContent = `An order to ${side} ${shares(one.shares)} shares at ${price(one.price)}, with ${shares(one.ahead)} ahead of it. It ${after(one, one.fills.real)}.`;
+    const same = JSON.stringify(one.fills.real) === JSON.stringify(one.fills[which]);
+    $("copy-says").textContent = `The copy ${after(one, one.fills[which])}${same ? ": the same as the real one." : "."}`;
+    $("copy-says").className = same ? "ours" : "ask";
+    $("which").textContent = `order ${(shown % run.examples.length) + 1} of ${run.examples.length}`;
+    const { filled, known, guessed, early, hidden } = run.tally;
+    const share = (n) => `${Math.floor((100 * n) / filled)}%`;
+    $("tally").textContent = `${shares(filled)} orders of this generated day really traded. A copy that knew the line traded as many shares, starting at the same moment, `
+      + `for ${share(known)} of them. One that had only the number of shares ahead did for ${share(guessed)}, and started too early for ${share(early)}. `
+      + `Had we just hidden the real order, with nobody trading in its stead, ${share(hidden)} of the copies would have traded at all.`;
+  }
+
+  $("another").onclick = () => {
+    shown += 1;
+    show();
+  };
+  document.querySelectorAll("#rule input").forEach((input) => (input.onchange = show));
+  $("real").hidden = false;
+  show();
+  return show;
+}
+
 // Two late listeners to the same day, by how much of the book each has wrong.
 function late(tw) {
   const canvas = $("catch"), slider = $("join-at");
@@ -604,6 +718,7 @@ async function start() {
   const tw = await engine(await load("data/tickwork.wasm"));
   $("market").hidden = false;
   const redrawMarket = market(tw);
+  const redrawFills = fills(tw);
   // The same day is still loaded in the engine.
   const redrawLate = late(tw);
   $("status").hidden = true;
@@ -617,6 +732,7 @@ async function start() {
     cancelAnimationFrame(pending);
     pending = requestAnimationFrame(() => {
       redrawMarket();
+      redrawFills();
       redrawLate();
       formulas.redraw();
     });
