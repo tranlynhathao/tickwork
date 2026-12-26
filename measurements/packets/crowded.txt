@@ -1,0 +1,48 @@
+# CI run 51885105724, commit 1f2b58a, AMD EPYC 9V74, 4 vCPUs: cargo run --release --bin bench -- --crowded
+input: generated, shaped like a real day; 8000 instruments
+3000000 messages taken first, to fill the book; 500000 then measured
+threads: threads pinned with sched_setaffinity
+no network, 1 a packet, taken one at a time: 3.52 M messages/s
+no network, 1 a packet, taken a packet at a time: 3.45 M messages/s
+no network, 8 a packet, taken one at a time: 3.56 M messages/s
+no network, 8 a packet, taken a packet at a time: 5.67 M messages/s
+no network, 30 a packet, taken one at a time: 3.67 M messages/s
+no network, 30 a packet, taken a packet at a time: 6.42 M messages/s
+1 a packet at 50000 messages/s taken one at a time: 2772 orders, 0 requests, 0 messages held for an earlier one
+1 a packet at 50000 messages/s taken a packet at a time: 2772 orders, 0 requests, 0 messages held for an earlier one
+8 a packet at 50000 messages/s taken one at a time: 2772 orders, 0 requests, 0 messages held for an earlier one
+8 a packet at 50000 messages/s taken a packet at a time: 2772 orders, 0 requests, 0 messages held for an earlier one
+30 a packet at 50000 messages/s taken one at a time: 2772 orders, 0 requests, 0 messages held for an earlier one
+30 a packet at 50000 messages/s taken a packet at a time: 2772 orders, 0 requests, 0 messages held for an earlier one
+1 a packet at 200000 messages/s taken one at a time: 2772 orders, 0 requests, 0 messages held for an earlier one
+1 a packet at 200000 messages/s taken a packet at a time: 2772 orders, 0 requests, 0 messages held for an earlier one
+8 a packet at 200000 messages/s taken one at a time: 2772 orders, 0 requests, 0 messages held for an earlier one
+8 a packet at 200000 messages/s taken a packet at a time: 2772 orders, 0 requests, 0 messages held for an earlier one
+30 a packet at 200000 messages/s taken one at a time: 2772 orders, 0 requests, 0 messages held for an earlier one
+30 a packet at 200000 messages/s taken a packet at a time: 2772 orders, 0 requests, 0 messages held for an earlier one
+
+what,messages,p50_ns,p99_ns,p999_ns,max_ns
+packet due to order sent; 1 a packet at 50000 messages/s taken one at a time,1386,20223,29183,31487,33294
+packet read to order sent; 1 a packet at 50000 messages/s taken one at a time,1386,14079,22783,25343,27921
+packet due to order sent; 1 a packet at 50000 messages/s taken a packet at a time,1386,20479,30207,34815,42967
+packet read to order sent; 1 a packet at 50000 messages/s taken a packet at a time,1386,14207,23807,29439,36433
+packet due to order sent; 8 a packet at 50000 messages/s taken one at a time,1386,23039,35839,40959,43472
+packet read to order sent; 8 a packet at 50000 messages/s taken one at a time,1386,16383,29183,34303,38186
+packet due to order sent; 8 a packet at 50000 messages/s taken a packet at a time,1386,22783,35839,39423,39927
+packet read to order sent; 8 a packet at 50000 messages/s taken a packet at a time,1386,16127,29439,33279,33479
+packet due to order sent; 30 a packet at 50000 messages/s taken one at a time,1386,30207,47615,56319,58448
+packet read to order sent; 30 a packet at 50000 messages/s taken one at a time,1386,23039,40447,48127,52347
+packet due to order sent; 30 a packet at 50000 messages/s taken a packet at a time,1386,29183,44031,48639,52314
+packet read to order sent; 30 a packet at 50000 messages/s taken a packet at a time,1386,22015,36863,41983,45387
+packet due to order sent; 1 a packet at 200000 messages/s taken one at a time,1386,1073741823,2244209980,2244209980,2244209980
+packet read to order sent; 1 a packet at 200000 messages/s taken one at a time,1386,13823,21503,25487,25487
+packet due to order sent; 1 a packet at 200000 messages/s taken a packet at a time,1386,1107296255,2274274944,2274274944,2274274944
+packet read to order sent; 1 a packet at 200000 messages/s taken a packet at a time,1386,13823,22783,27647,28732
+packet due to order sent; 8 a packet at 200000 messages/s taken one at a time,1386,21247,33279,38399,39704
+packet read to order sent; 8 a packet at 200000 messages/s taken one at a time,1386,14847,26623,31999,33389
+packet due to order sent; 8 a packet at 200000 messages/s taken a packet at a time,1386,20991,31743,37125,37125
+packet read to order sent; 8 a packet at 200000 messages/s taken a packet at a time,1386,14591,25343,30463,30955
+packet due to order sent; 30 a packet at 200000 messages/s taken one at a time,1386,27391,43519,52223,55856
+packet read to order sent; 30 a packet at 200000 messages/s taken one at a time,1386,20735,37375,45055,49723
+packet due to order sent; 30 a packet at 200000 messages/s taken a packet at a time,1386,25599,40959,48127,49979
+packet read to order sent; 30 a packet at 200000 messages/s taken a packet at a time,1386,18687,33279,38399,39278
