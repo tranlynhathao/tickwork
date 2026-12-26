@@ -297,6 +297,7 @@ impl Grader {
             graded: Vec::new(),
             executions: 0,
             not_first: 0,
+            other_price: 0,
         }
     }
 
