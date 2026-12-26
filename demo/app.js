@@ -380,10 +380,10 @@ function fills(tw) {
     $("copy-says").textContent = `The copy ${after(one, one.fills[which])}${same ? ": the same as the real one." : "."}`;
     $("copy-says").className = same ? "ours" : "ask";
     $("which").textContent = `order ${(shown % run.examples.length) + 1} of ${run.examples.length}`;
-    const { filled, known, guessed, hidden } = run.tally;
+    const { filled, known, guessed, early, hidden } = run.tally;
     const share = (n) => `${Math.floor((100 * n) / filled)}%`;
-    $("tally").textContent = `${shares(filled)} orders of this generated day really traded. The copy traded the same number of shares, starting at the same moment, `
-      + `for ${share(known)} of them when it knew the line and ${share(guessed)} when it had only the number of shares. `
+    $("tally").textContent = `${shares(filled)} orders of this generated day really traded. A copy that knew the line traded as many shares, starting at the same moment, `
+      + `for ${share(known)} of them. One that had only the number of shares ahead did for ${share(guessed)}, and started too early for ${share(early)}. `
       + `Had we just hidden the real order, with nobody trading in its stead, ${share(hidden)} of the copies would have traded at all.`;
   }
 

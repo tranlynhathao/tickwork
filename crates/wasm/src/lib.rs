@@ -194,10 +194,11 @@ pub extern "C" fn tw_fills(seed: u32) -> *mut u8 {
     };
     let share = |holds: &dyn Fn(&Graded) -> bool| traded.iter().filter(|g| holds(g)).count();
     let tally = format!(
-        "{{\"filled\":{},\"known\":{},\"guessed\":{},\"hidden\":{}}}",
+        "{{\"filled\":{},\"known\":{},\"guessed\":{},\"early\":{},\"hidden\":{}}}",
         traded.len(),
         share(&|g| same(g, 0)),
         share(&|g| same(g, 2)),
+        share(&|g| g.said[1][2].first.is_some_and(|at| Some(at) < g.real.first)),
         share(&|g| g.said[0][0].filled > 0),
     );
 
@@ -239,8 +240,9 @@ pub extern "C" fn tw_fills(seed: u32) -> *mut u8 {
         })
         .collect();
 
-    // The same day and draw once more, watching those.
+    // The same day and draw once more, grading and watching only those.
     let mut grader = Grader::new(grading);
+    grader.only = Some(lives.iter().map(|life| life.graded.order).collect());
     for (i, message) in messages.iter().enumerate() {
         grader.message(message);
         for life in lives.iter_mut().filter(|life| (life.from..=life.to).contains(&i)) {
