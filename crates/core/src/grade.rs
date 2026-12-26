@@ -35,7 +35,7 @@ use crate::backtest::Resting;
 use crate::book::{Added, Book, Removed};
 use crate::itch::{Body, Message, Price, Side};
 use crate::synth::Rng;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 
 /// The rules compared: the backtest's own, then three that see only shares per price.
@@ -279,6 +279,8 @@ pub struct Grader {
     pub not_first: u64,
     /// Of those, the ones reported at another price than the order shows.
     pub other_price: u64,
+    /// Grade only these orders, to watch a few chosen from an earlier pass over the same messages.
+    pub only: Option<FxHashSet<u64>>,
 }
 
 impl Grader {
@@ -298,6 +300,7 @@ impl Grader {
             executions: 0,
             not_first: 0,
             other_price: 0,
+            only: None,
         }
     }
 
@@ -350,6 +353,10 @@ impl Grader {
                 continue;
             }
             let (price, side) = (shadow.graded.price, removed.side);
+            // A cancel at another price changes nothing for this order, under any rule.
+            if removed.price != price && removed.traded_at.is_none() {
+                continue;
+            }
             // Only a change at our price needs to know what is left there.
             let level = if removed.price == price {
                 let there = self.book.level(removed.locate, side, price).map_or(0, |l| l.shares);
@@ -382,6 +389,9 @@ impl Grader {
     fn consider(&mut self, now: u64, added: Added) {
         let Grading { one_in, seed, from, until, .. } = self.config;
         if now < from || now >= until || !Rng(added.order ^ seed).next_u64().is_multiple_of(one_in.max(1)) {
+            return;
+        }
+        if self.only.as_ref().is_some_and(|only| !only.contains(&added.order)) {
             return;
         }
         let Added { order, locate, side, price, shares } = added;
