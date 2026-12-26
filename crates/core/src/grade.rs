@@ -26,6 +26,10 @@
 //!
 //! Only one day is used to find mistakes in the grading or the rule; the numbers reported come from
 //! other days.
+//!
+//! One change was made on that day, 30 January 2019. An order can rank at a better price than the
+//! feed shows for it, and then trades at that price ahead of its turn. The rule took such a trade as
+//! having met our order at the shown price first. It now goes by the price the trade was made at.
 
 use crate::backtest::Resting;
 use crate::book::{Added, Book, Removed};
@@ -67,8 +71,9 @@ pub struct Told {
     pub filled: u32,
     /// Shares traded [`LATE`] after that.
     pub late: [u32; 2],
-    /// When the first share traded.
+    /// When the first share traded, and what showed it; nothing is said of why for the real order.
     pub first: Option<u64>,
+    pub why: Option<Why>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -119,13 +124,31 @@ struct Shadow {
     real_left: Option<u32>,
 }
 
-fn give(told: &mut Told, left: &mut u32, now: u64, shares: u32) {
+fn give(told: &mut Told, left: &mut u32, now: u64, shares: u32, why: Why) {
     let shares = shares.min(*left);
     if shares > 0 {
         *left -= shares;
         told.filled += shares;
-        told.first.get_or_insert(now);
+        if told.first.is_none() {
+            (told.first, told.why) = (Some(now), Some(why));
+        }
     }
+}
+
+/// What in an execution showed that an order at `price` would have traded.
+fn why(price: Price, removed: &Removed) -> Why {
+    if removed.price == price { Why::Turn } else { Why::Through }
+}
+
+/// What made a rule fill an order for the first time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// An order at its price that waited behind it traded.
+    Turn,
+    /// A trade went past its price.
+    Through,
+    /// A new order on the other side reached its price, as happens while trading is halted.
+    Crossing,
 }
 
 impl World {
@@ -133,22 +156,26 @@ impl World {
     fn removed(&mut self, now: u64, removed: &Removed, level: u64, said: &mut [Told; 4]) {
         let traded = removed.traded_at.is_some();
         let [exact, rough @ ..] = said;
-        if traded && self.exact.passed_over(removed) {
-            give(exact, &mut self.exact.shares, now, removed.shares);
+        if self.exact.passed_over(removed) {
+            let why = why(self.exact.price, removed);
+            give(exact, &mut self.exact.shares, now, removed.shares, why);
         }
         self.exact.move_up(removed);
         let price = self.exact.price;
-        let worse = match self.exact.side {
-            Side::Buy => removed.price < price,
-            Side::Sell => removed.price > price,
-        };
+        let beyond = removed.traded_at.is_some_and(|at| self.exact.beyond(at));
         let gone = f64::from(removed.shares);
         for (rule, (told, (ahead, left))) in rough.iter_mut().zip(&mut self.rough).enumerate() {
+            if beyond {
+                give(told, left, now, removed.shares, why(price, removed));
+            }
             if removed.price == price {
                 if traded {
+                    // Shares that traded here at a better price than shown were ahead of us.
                     let reached = (gone - *ahead).max(0.0) as u32;
                     *ahead = (*ahead - gone).max(0.0);
-                    give(told, left, now, reached);
+                    if removed.traded_at == Some(price) {
+                        give(told, left, now, reached, why(price, removed));
+                    }
                 } else {
                     let before = level as f64 + gone;
                     match rule {
@@ -159,8 +186,6 @@ impl World {
                 }
                 // No more can be ahead than is there.
                 *ahead = ahead.min(level as f64);
-            } else if traded && worse {
-                give(told, left, now, removed.shares);
             }
         }
     }
@@ -171,9 +196,9 @@ impl World {
             return;
         }
         let [exact, rough @ ..] = said;
-        give(exact, &mut self.exact.shares, now, added.shares);
+        give(exact, &mut self.exact.shares, now, added.shares, Why::Crossing);
         for (told, (_, left)) in rough.iter_mut().zip(&mut self.rough) {
-            give(told, left, now, added.shares);
+            give(told, left, now, added.shares, Why::Crossing);
         }
     }
 
@@ -261,6 +286,8 @@ pub struct Grader {
     /// the first order in line.
     pub executions: u64,
     pub not_first: u64,
+    /// Of those, the ones reported at another price than the order shows.
+    pub other_price: u64,
 }
 
 impl Grader {
@@ -279,6 +306,7 @@ impl Grader {
             graded: Vec::new(),
             executions: 0,
             not_first: 0,
+            other_price: 0,
         }
     }
 
@@ -289,6 +317,10 @@ impl Grader {
             self.finish();
         }
         self.ask(now);
+        let at = match msg.body {
+            Body::ExecutedWithPrice { price, .. } => Some(price),
+            _ => None,
+        };
         if let Body::Executed { order, .. } | Body::ExecutedWithPrice { order, .. } = msg.body
             && !self.closed
             && now >= self.config.from
@@ -296,7 +328,10 @@ impl Grader {
         {
             self.executions += 1;
             let first = self.book.queue(locate, side, price).next();
-            self.not_first += u64::from(first.is_some_and(|(id, _)| id != order));
+            if first.is_some_and(|(id, _)| id != order) {
+                self.not_first += 1;
+                self.other_price += u64::from(at.is_some_and(|at| at != price));
+            }
         }
         let effect = self.book.apply(msg);
         if self.closed {
@@ -540,6 +575,27 @@ mod tests {
 
     /// The exact rule is the backtest's: the engine, given each market and sent the same order at
     /// the same moment, has to fill what the grader says.
+    #[test]
+    fn a_trade_at_a_better_price_than_shown_is_no_evidence() {
+        let bid = Resting::new(1, Side::Buy, 10_000, 100, [(7, 50)]);
+        let execution = |order, price, at| Removed {
+            order,
+            locate: 1,
+            side: Side::Buy,
+            price,
+            shares: 100,
+            traded_at: Some(at),
+            gone: true,
+        };
+        // An order behind, at the price shown; then the same order, ranked and traded higher.
+        assert!(bid.passed_over(&execution(9, 10_000, 10_000)));
+        assert!(!bid.passed_over(&execution(9, 10_000, 10_100)));
+        // A trade below the bid went through it, whatever was shown; one above never reached it.
+        assert!(bid.passed_over(&execution(9, 10_000, 9_900)));
+        assert!(!bid.passed_over(&execution(9, 10_100, 10_100)));
+        assert!(!bid.passed_over(&execution(7, 10_000, 10_000)));
+    }
+
     #[test]
     fn the_grader_says_what_the_backtest_does() {
         let data = crowded(Crowded { seed: 3, instruments: 4, messages: 30_000, resting: 1_000 });

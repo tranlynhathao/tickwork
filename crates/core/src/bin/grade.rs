@@ -5,7 +5,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::process::ExitCode;
-use tickwork_core::grade::{Graded, Grader, Grading, MARKETS, MODELS, Told};
+use tickwork_core::grade::{Graded, Grader, Grading, MARKETS, MODELS, Told, Why};
 use tickwork_core::itch::{self, pieces};
 
 fn percent(part: u64, whole: u64) -> String {
@@ -55,6 +55,34 @@ fn rules(all: &[&Graded], market: usize) {
         "orders with the exact shares, %",
         &each(&|r| percent(count(all, |g| said(g, r).filled == g.real.filled), all.len() as u64)),
     );
+}
+
+/// What filled the copy under the backtest's rule, apart for orders that really traded and not.
+fn causes(all: &[&Graded]) {
+    heading(
+        "What first filled the copy, queue known, % of the copies filled",
+        &["out:right", "out:wrong", "on:right", "on:wrong"],
+    );
+    let filled = |market: usize, traded: bool| -> Vec<&Graded> {
+        let both = |g: &&Graded| g.said[market][0].filled > 0 && (g.real.filled > 0) == traded;
+        all.iter().copied().filter(both).collect()
+    };
+    let groups = [filled(0, true), filled(0, false), filled(1, true), filled(1, false)];
+    for (why, name) in [
+        (Why::Turn, "an order behind it at its price traded"),
+        (Why::Through, "a trade went past its price"),
+        (Why::Crossing, "a new order on the other side reached it"),
+    ] {
+        let cells: Vec<String> = groups
+            .iter()
+            .enumerate()
+            .map(|(i, orders)| {
+                percent(count(orders, |g| g.said[i / 2][0].why == Some(why)), orders.len() as u64)
+            })
+            .collect();
+        row(name, &cells);
+    }
+    row("copies", &groups.iter().map(|g| g.len().to_string()).collect::<Vec<_>>());
 }
 
 /// When a rule says the first share traded, for real orders that filled completely; each was
@@ -160,12 +188,15 @@ fn report(grader: &Grader) {
         percent(count(&all, |g| g.behind > 0), filled)
     );
     println!(
-        "all executions in the session: {}, not of the first order in line: {}%",
+        "all executions while watched: {}, not of the first order in line: {}%, of which at another price \
+         than the order shows: {}%",
         grader.executions,
-        percent(grader.not_first, grader.executions)
+        percent(grader.not_first, grader.executions),
+        percent(grader.other_price, grader.not_first)
     );
     rules(&all, 0);
     rules(&all, 1);
+    causes(&all);
     timing(&all);
     divided(
         &all,
